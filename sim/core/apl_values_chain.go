@@ -24,6 +24,8 @@ func (rot *APLRotation) newValueInjuredInChainRange(config *proto.APLValueInjure
 		rot.ValidationMessageByUUID(uuid, proto.LogLevel_Warning, "No target dummy for a chain to reach")
 		return nil
 	}
+	// The caster too, last, as Chain Heal bounces onto it.
+	dummies = append(dummies, rot.unit)
 	maxTargets := int(config.MaxTargets)
 	if maxTargets <= 0 {
 		maxTargets = 3
@@ -66,7 +68,8 @@ func (value *APLValueInjuredInChainRange) GetInt(_ *Simulation) int32 {
 		last := reached[len(reached)-1]
 		var next *Unit
 		for _, unit := range value.dummies {
-			if slices.Contains(reached, unit) || !last.WithinYards(unit, value.jumpYards) {
+			// A unit with no spot, like an unplaced caster, stays out of a chain among placed ones.
+			if unit.Position.Placed != target.Position.Placed || slices.Contains(reached, unit) || !last.WithinYards(unit, value.jumpYards) {
 				continue
 			}
 			if next == nil || chainMissingHealth(unit) > chainMissingHealth(next) {

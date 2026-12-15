@@ -8,11 +8,11 @@ import (
 	"github.com/wowsims/forever/sim/core/spelldata"
 )
 
-// The dummy roster represents allies. Known health deficits take priority; equal deficits and
-// untracked health use roster order. In a fight that places units, a jump reaches only an ally within
+// The dummy roster and the shaman itself, last, represent allies. Known health deficits take priority; equal
+// deficits and untracked health use roster order. In a fight that places units, a jump reaches only an ally within
 // chainHealJumpYards of the last one healed, and the chain ends early when none is.
 func (shaman *Shaman) RegisterChainHeal() {
-	dummies := shaman.Env.Raid.GetTargetDummies()
+	allies := append(core.MapSlice(shaman.Env.Raid.GetTargetDummies(), func(dummy *core.TargetDummy) *core.Unit { return &dummy.Unit }), &shaman.Unit)
 	spellData.ChainHeal.Each(func(_ int32, row *spelldata.Spell) {
 		heal := row.HealEffect()
 		config := shaman.healConfig(row)
@@ -26,7 +26,7 @@ func (shaman *Shaman) RegisterChainHeal() {
 				multiplier *= float64(heal.ChainAmp)
 			}
 			hit(target)
-			order := chainHealBounceOrder(dummies, target)
+			order := chainHealBounceOrder(allies, target)
 			healed := []*core.Unit{target}
 			for len(results) < int(heal.ChainTargets) {
 				next := nextChainHealBounce(order, healed)
@@ -45,7 +45,7 @@ func (shaman *Shaman) RegisterChainHeal() {
 		config.ExpectedEffectiveHealing = func(sim *core.Simulation, target *core.Unit, spell *core.Spell) float64 {
 			base := spell.DamageMultiplier
 			multiplier := base * shaman.riptideChainHealMultiplier(target)
-			order := chainHealBounceOrder(dummies, target)
+			order := chainHealBounceOrder(allies, target)
 			healed := []*core.Unit{target}
 			total := 0.0
 			for unit := target; unit != nil; {
@@ -66,23 +66,23 @@ func (shaman *Shaman) RegisterChainHeal() {
 	})
 }
 
-func chainHealBounceOrder(dummies []*core.TargetDummy, primary *core.Unit) []*core.TargetDummy {
-	missingHealth := func(dummy *core.TargetDummy) float64 {
-		if &dummy.Unit == primary || !dummy.HasHealthBar() {
+func chainHealBounceOrder(allies []*core.Unit, primary *core.Unit) []*core.Unit {
+	missingHealth := func(ally *core.Unit) float64 {
+		if ally == primary || !ally.HasHealthBar() {
 			return 0
 		}
-		return max(0, dummy.MaxHealth()-dummy.CurrentHealth())
+		return max(0, ally.MaxHealth()-ally.CurrentHealth())
 	}
-	for _, dummy := range dummies {
-		if missingHealth(dummy) > 0 {
-			ordered := slices.Clone(dummies)
-			slices.SortStableFunc(ordered, func(a, b *core.TargetDummy) int {
+	for _, ally := range allies {
+		if missingHealth(ally) > 0 {
+			ordered := slices.Clone(allies)
+			slices.SortStableFunc(ordered, func(a, b *core.Unit) int {
 				return cmp.Compare(missingHealth(b), missingHealth(a))
 			})
 			return ordered
 		}
 	}
-	return dummies
+	return allies
 }
 
 // Classic's jump radius for chain spells, as the community gives it; the spell data carries none.
@@ -90,11 +90,16 @@ func chainHealBounceOrder(dummies []*core.TargetDummy, primary *core.Unit) []*co
 const chainHealJumpYards = 12.5
 
 // The first ally in order, not yet healed, within jump range of the last one healed.
-func nextChainHealBounce(order []*core.TargetDummy, healed []*core.Unit) *core.Unit {
+func nextChainHealBounce(order []*core.Unit, healed []*core.Unit) *core.Unit {
 	last := healed[len(healed)-1]
-	for _, dummy := range order {
-		if !slices.Contains(healed, &dummy.Unit) && last.WithinYards(&dummy.Unit, chainHealJumpYards) {
-			return &dummy.Unit
+	for _, ally := range order {
+		// A unit with no spot is in range of all; where the others have one, it is left out rather than let the
+		// chain jump anywhere through it.
+		if ally.Position.Placed != healed[0].Position.Placed {
+			continue
+		}
+		if !slices.Contains(healed, ally) && last.WithinYards(ally, chainHealJumpYards) {
+			return ally
 		}
 	}
 	return nil

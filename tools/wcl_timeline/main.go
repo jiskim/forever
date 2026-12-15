@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,11 +94,19 @@ func main() {
 	fight := flag.Int("fight", 0, "fight id; taken from the link's fight= when 0")
 	out := flag.String("o", "", "output file; stdout when empty")
 	healer := flag.String("healer", "", "the player the sim heals in place of, by name")
+	kills := flag.String("kills", "", "export every boss kill the healer was in to this folder, one file per fight")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fail("usage: wcl_timeline [-fight N] [-o file] <report link or code>")
+		fail("usage: wcl_timeline [-fight N] [-o file | -kills folder] [-healer name] <report link or code>")
 	}
 	code, linkFight := parseReport(flag.Arg(0))
+	if *kills != "" {
+		if *healer == "" {
+			fail("-kills needs -healer")
+		}
+		exportKills(code, *healer, *kills)
+		return
+	}
 	if *fight == 0 {
 		*fight = linkFight
 	}
@@ -107,15 +116,8 @@ func main() {
 	token := accessToken()
 	api := pickAPI(token, code)
 	tl := export(api, token, code, *fight)
-	if *healer != "" {
-		for _, p := range tl.Players {
-			if strings.EqualFold(strings.Fields(p.Name)[0], *healer) || strings.EqualFold(p.Name, *healer) {
-				tl.Replaced = p.ID
-			}
-		}
-		if tl.Replaced == 0 {
-			fail("no player named " + *healer)
-		}
+	if *healer != "" && !replace(&tl, *healer) {
+		fail("no player named " + *healer)
 	}
 	data, _ := json.MarshalIndent(tl, "", " ")
 	if *out == "" {
@@ -125,6 +127,79 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "%s fight %d %q: %.0f s, %d players, %d hits, %d heals, %d positions, %d Prayer of Mending casts (via %s)\n",
 		code, *fight, tl.Name, tl.Duration, len(tl.Players), len(tl.Hits), len(tl.Heals), len(tl.Positions), len(tl.Mending), api)
+}
+
+// Marks the player the sim heals in place of, by its first name or full name.
+func replace(tl *Timeline, healer string) bool {
+	for _, p := range tl.Players {
+		if strings.EqualFold(strings.Fields(p.Name)[0], healer) || strings.EqualFold(p.Name, healer) {
+			tl.Replaced = p.ID
+		}
+	}
+	return tl.Replaced != 0
+}
+
+// Every boss kill in the report the healer took part in, each to <folder>/<code>-<fight>.json.
+func exportKills(code, healer, folder string) {
+	token := accessToken()
+	api := pickAPI(token, code)
+	var res struct {
+		ReportData struct {
+			Report struct {
+				Fights []struct {
+					ID              int     `json:"id"`
+					Name            string  `json:"name"`
+					EncounterID     int     `json:"encounterID"`
+					Kill            bool    `json:"kill"`
+					StartTime       float64 `json:"startTime"`
+					EndTime         float64 `json:"endTime"`
+					FriendlyPlayers []int   `json:"friendlyPlayers"`
+				} `json:"fights"`
+				MasterData struct {
+					Actors []struct {
+						ID   int    `json:"id"`
+						Name string `json:"name"`
+					} `json:"actors"`
+				} `json:"masterData"`
+			} `json:"report"`
+		} `json:"reportData"`
+	}
+	if err := query(api, token, `query($c:String){reportData{report(code:$c){
+		fights(killType:Kills){id name encounterID kill startTime endTime friendlyPlayers}
+		masterData{actors(type:"Player"){id name}}}}}`, map[string]any{"c": code}, &res); err != nil {
+		fail(err.Error())
+	}
+	rep := res.ReportData.Report
+	id := 0
+	for _, a := range rep.MasterData.Actors {
+		if strings.EqualFold(strings.Fields(a.Name)[0], healer) || strings.EqualFold(a.Name, healer) {
+			id = a.ID
+		}
+	}
+	if id == 0 {
+		fail("no player named " + healer + " in " + code)
+	}
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		fail(err.Error())
+	}
+	n := 0
+	for _, f := range rep.Fights {
+		if f.EncounterID == 0 || !f.Kill || !slices.Contains(f.FriendlyPlayers, id) {
+			continue
+		}
+		tl := export(api, token, code, f.ID)
+		if !replace(&tl, healer) {
+			continue
+		}
+		data, _ := json.MarshalIndent(tl, "", " ")
+		path := filepath.Join(folder, fmt.Sprintf("%s-%d.json", code, f.ID))
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			fail(err.Error())
+		}
+		n++
+		fmt.Fprintf(os.Stderr, "%s fight %d %q: %.0f s, %d players, %d hits on everyone -> %s\n", code, f.ID, tl.Name, tl.Duration, len(tl.Players), len(tl.Hits), path)
+	}
+	fmt.Fprintf(os.Stderr, "%d kills exported\n", n)
 }
 
 func fail(msg string) {
