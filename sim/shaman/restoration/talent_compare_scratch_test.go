@@ -660,6 +660,7 @@ func mostInjured(t *testing.T, rot *proto.APLRotation) *proto.APLRotation {
 
 type healingFightResult struct {
 	hps, raw, chTargets float64
+	chShare             float64 // Chain Heals among the filler heals cast.
 }
 
 func healingFightRun(t *testing.T, req *proto.RaidSimRequest) healingFightResult {
@@ -669,7 +670,7 @@ func healingFightRun(t *testing.T, req *proto.RaidSimRequest) healingFightResult
 	}
 	p := res.RaidMetrics.Parties[0].Players[0]
 	n := float64(req.SimOptions.Iterations)
-	var raw, chCasts, chHits float64
+	var raw, chCasts, chHits, singleCasts float64
 	for _, a := range p.Actions {
 		id := a.Id.GetSpellId()
 		for _, tg := range a.Targets {
@@ -678,11 +679,17 @@ func healingFightRun(t *testing.T, req *proto.RaidSimRequest) healingFightResult
 				chCasts += float64(tg.Casts)
 				chHits += float64(tg.Hits + tg.Crits)
 			}
+			if id == 10395 || id == 25357 || id == 10468 || id == 8005 {
+				singleCasts += float64(tg.Casts)
+			}
 		}
 	}
 	r := healingFightResult{hps: p.Hps.Avg, raw: raw / n / req.Encounter.Duration}
 	if chCasts > 0 {
 		r.chTargets = chHits / chCasts
+	}
+	if chCasts+singleCasts > 0 {
+		r.chShare = chCasts / (chCasts + singleCasts)
 	}
 	return r
 }
@@ -871,4 +878,128 @@ func TestLogReplayMendingProcs(t *testing.T) {
 	}
 	n := float64(req.SimOptions.Iterations)
 	fmt.Printf("Prayer of Mending procs per fight: sim %.1f (on raid members), log %.0f (all players); health restored per fight %.0f\n", procs/n, logged, gain/n)
+}
+
+// Chain Heal R2 on the most injured when it would reach at least k players missing at least missing health, else single.
+func chainOrSingle(k int, missing float64, single int) string {
+	return fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":10622},"target":{"type":"MostInjuredFriendlyTarget"}},"condition":{"cmp":{"op":"OpGe","lhs":{"injuredInChainRange":{"targetUnit":{"type":"MostInjuredFriendlyTarget"},"minMissing":%g}},"rhs":{"const":{"val":"%d"}}}}}},`, missing, k) + castOn(single)
+}
+
+// Chain Heal only when it would reach enough injured players, else a single-target heal, in the replay and the spread fight.
+func TestChainOrSingle(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	type rotation struct {
+		name string
+		rot  *proto.APLRotation
+	}
+	rots := []rotation{
+		{"CH R2 always (preset)", mostInjured(t, scratchRotation(t, "file:chain_heal"))},
+		{"HW R8 always", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10395)))},
+		{"LHW R6 always", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10468)))},
+	}
+	for _, single := range []struct {
+		name string
+		id   int
+	}{{"HW R8", 10395}, {"LHW R6", 10468}} {
+		for _, k := range []int{2, 3} {
+			for _, missing := range []float64{300, 800} {
+				rots = append(rots, rotation{fmt.Sprintf("CH if >=%d missing %.0f, else %s", k, missing, single.name),
+					mostInjured(t, scratchRotation(t, "file:chain_heal|"+chainOrSingle(k, missing, single.id)))})
+			}
+		}
+	}
+	fights := []struct {
+		name string
+		req  func(*proto.APLRotation) *proto.RaidSimRequest
+	}{
+		{"log replay (Chillhowl, 176 s)", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return replayFight(t, scratchRequest(t, build, rot, 0, 0, 1000), nil)
+		}},
+		{"spread fight, raid DPS 900, 300 s", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, 300, 0, 1000), map[string]float64{"Raid DPS": 900})
+		}},
+		{"spread fight, raid DPS 1500, 300 s", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, 300, 0, 1000), map[string]float64{"Raid DPS": 1500})
+		}},
+	}
+	for _, fight := range fights {
+		fmt.Printf("\n=== %s\n  %-38s %8s %9s %8s %8s\n", fight.name, "rotation", "eff HPS", "overheal", "CH tgts", "CH share")
+		for _, r := range rots {
+			res := healingFightRun(t, fight.req(r.rot))
+			fmt.Printf("  %-38s %8.1f %8.1f%% %8.2f %7.0f%%\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chTargets, 100*res.chShare)
+		}
+	}
+}
+
+func effHeal(id int, rate string) string {
+	field := map[string]string{"PerSecond": `"perSecond":true`, "PerMana": `"perMana":true`}[rate]
+	return fmt.Sprintf(`{"spellEffectiveHeal":{"spellId":{"spellId":%d},"targetUnit":{"type":"MostInjuredFriendlyTarget"},%s}}`, id, field)
+}
+
+// Casts whichever of the heals lands the most effective healing at the rate, on the most injured; ties go to the first.
+// A non-empty manaGate adds the condition to every line.
+func bestHealFiller(ids []int, rate, manaGate string) string {
+	var lines []string
+	for i, id := range ids {
+		var conds []string
+		for j, other := range ids {
+			if j > i {
+				conds = append(conds, fmt.Sprintf(`{"cmp":{"op":"OpGe","lhs":%s,"rhs":%s}}`, effHeal(id, rate), effHeal(other, rate)))
+			}
+		}
+		if manaGate != "" {
+			conds = append(conds, manaGate)
+		}
+		cond := ""
+		if len(conds) > 0 {
+			cond = fmt.Sprintf(`,"condition":{"and":{"vals":[%s]}}`, strings.Join(conds, ","))
+		}
+		lines = append(lines, fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":%d},"target":{"type":"MostInjuredFriendlyTarget"}}%s}}`, id, cond))
+	}
+	return strings.Join(lines, ",")
+}
+
+// Picking the heal with the most effective healing, against always Chain Heal, in the replay and the spread fights.
+func TestBestHeal(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	three := []int{10622, 10395, 10468}
+	four := []int{10622, 10623, 10395, 10468}
+	above40 := `{"cmp":{"op":"OpGt","lhs":{"currentManaPercent":{}},"rhs":{"const":{"val":"40%"}}}}`
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"CH R2 always (preset)", mostInjured(t, scratchRotation(t, "file:chain_heal"))},
+		{"best per second (CH2/HW8/LHW6)", scratchRotation(t, "file:chain_heal|"+bestHealFiller(three, "PerSecond", ""))},
+		{"best per mana (CH2/HW8/LHW6)", scratchRotation(t, "file:chain_heal|"+bestHealFiller(three, "PerMana", ""))},
+		{"per second >40% mana, else per mana", scratchRotation(t, "file:chain_heal|"+bestHealFiller(three, "PerSecond", above40)+","+bestHealFiller(three, "PerMana", ""))},
+		{"per second >40%, else per mana, +CH3", scratchRotation(t, "file:chain_heal|"+bestHealFiller(four, "PerSecond", above40)+","+bestHealFiller(three, "PerMana", ""))},
+	}
+	for i := 1; i < len(rots); i++ { // Riptide and the rest of the preset on the most injured too.
+		rots[i].rot = mostInjured(t, rots[i].rot)
+	}
+	fights := []struct {
+		name string
+		req  func(*proto.APLRotation) *proto.RaidSimRequest
+	}{
+		{"log replay (Chillhowl, 176 s)", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return replayFight(t, scratchRequest(t, build, rot, 0, 0, 1000), nil)
+		}},
+		{"spread fight, raid DPS 900, 300 s", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, 300, 0, 1000), map[string]float64{"Raid DPS": 900})
+		}},
+		{"spread fight, raid DPS 1500, 300 s", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, 300, 0, 1000), map[string]float64{"Raid DPS": 1500})
+		}},
+		{"spread fight, raid DPS 900, 120 s", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, 120, 0, 1000), map[string]float64{"Raid DPS": 900})
+		}},
+	}
+	for _, fight := range fights {
+		fmt.Printf("\n=== %s\n  %-38s %8s %9s %8s %8s\n", fight.name, "rotation", "eff HPS", "overheal", "CH tgts", "CH share")
+		for _, r := range rots {
+			res := healingFightRun(t, fight.req(r.rot))
+			fmt.Printf("  %-38s %8.1f %8.1f%% %8.2f %7.0f%%\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chTargets, 100*res.chShare)
+		}
+	}
 }
