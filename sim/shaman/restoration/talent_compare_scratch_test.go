@@ -3,7 +3,7 @@
 package restoration
 
 // Scratch comparison, not part of the suite: run with
-//   go test ./sim/shaman/restoration -run TestTalentCompareScratch -v -count=1
+//   go test -tags=with_db,scratch ./sim/shaman/restoration -run TestTalentCompareScratch -v -count=1
 // Compares dropping Tidal Focus, Improved Healing Wave or Tidal Mastery to 3/5,
 // and prices each loss in MP5 through a measured MP5 weight.
 
@@ -530,7 +530,6 @@ func TestStatWeightsByDurationAllRotations(t *testing.T) {
 		}
 	}
 }
-
 
 // Prints each rotation's final priority list, one action per line.
 func TestPrintRotations(t *testing.T) {
