@@ -1185,3 +1185,69 @@ func TestFiveSecondRuleRiptide(t *testing.T) {
 		}
 	}
 }
+
+// The preset on the most injured, with each Riptide rank sent to its own target (nil: the most injured) and
+// optionally a Chain Heal line ahead of the filler that starts on tank when it lands at least as much there.
+func riptideTargets(t *testing.T, r3, r2 *proto.UnitReference, tank *proto.UnitReference) *proto.APLRotation {
+	rot := mostInjured(t, scratchRotation(t, "file:chain_heal"))
+	for i, item := range rot.PriorityList {
+		if seq := item.Action.GetSequence(); seq != nil {
+			for _, a := range seq.Actions {
+				c := a.GetCastFriendlySpell()
+				if c == nil {
+					continue
+				}
+				if c.SpellId.GetSpellId() == 1239243 && r3 != nil {
+					c.Target = r3
+				}
+				if c.SpellId.GetSpellId() == 1239242 && r2 != nil {
+					c.Target = r2
+				}
+			}
+		}
+		if c := item.Action.GetCastFriendlySpell(); c != nil && c.SpellId.GetSpellId() == 10622 && tank != nil {
+			eff := func(u string) string {
+				return fmt.Sprintf(`{"spellEffectiveHeal":{"spellId":{"spellId":10622},"targetUnit":%s}}`, u)
+			}
+			tj, _ := protojson.Marshal(tank)
+			line := fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":10622},"target":%s},"condition":{"cmp":{"op":"OpGe","lhs":%s,"rhs":%s}}}}`,
+				tj, eff(string(tj)), eff(`{"type":"MostInjuredFriendlyTarget"}`))
+			extra := &proto.APLListItem{}
+			if err := protojson.Unmarshal([]byte(line), extra); err != nil {
+				t.Fatal(err)
+			}
+			rot.PriorityList = append(rot.PriorityList[:i], append([]*proto.APLListItem{extra}, rot.PriorityList[i:]...)...)
+			break
+		}
+	}
+	return rot
+}
+
+// Riptide on the tanks against the most injured or a random raid member, in the log replay (Marklund = raid 6,
+// Norline = raid 2), and Chain Heal starting on the Riptided tank when it pays as much as the most injured.
+func TestRiptideTankVsDps(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	player := func(i int32) *proto.UnitReference {
+		return &proto.UnitReference{Type: proto.UnitReference_Player, Index: i}
+	}
+	random := &proto.UnitReference{Type: proto.UnitReference_RandomFriendlyTarget}
+	mt, ot := player(6), player(2)
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"Riptide on most injured (preset)", riptideTargets(t, nil, nil, nil)},
+		{"Riptide on main tank", riptideTargets(t, mt, mt, nil)},
+		{"Riptide R3 main tank, R2 off tank", riptideTargets(t, mt, ot, nil)},
+		{"Riptide on a random raid member", riptideTargets(t, random, random, nil)},
+		{"main tank + CH from MT when it pays", riptideTargets(t, mt, mt, mt)},
+		{"most injured + CH from MT when it pays", riptideTargets(t, nil, nil, mt)},
+	}
+	for _, scale := range []float64{100, 150} {
+		fmt.Printf("\n=== log replay (Chillhowl, 176 s), damage %.0f%%\n  %-40s %8s %9s %8s\n", scale, "rotation", "eff HPS", "overheal", "CH tgts")
+		for _, r := range rots {
+			res := healingFightRun(t, replayFight(t, scratchRequest(t, build, r.rot, 0, 0, 1000), map[string]float64{"Damage scale %": scale}))
+			fmt.Printf("  %-40s %8.1f %8.1f%% %8.2f\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chTargets)
+		}
+	}
+}
