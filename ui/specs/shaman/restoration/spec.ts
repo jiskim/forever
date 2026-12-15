@@ -75,7 +75,7 @@ export default defineSpec<Spec.SpecRestorationShaman>({
 		// Preset rotations that the user can quickly select.
 		rotations: [Presets.ChainHealRotation, Presets.ManaFirstRotation],
 		// Preset gear configurations that the user can quickly select.
-		gear: [],
+		gear: [Presets.Phase1BisGear],
 	},
 
 	autoRotation: (_: Player<Spec.SpecRestorationShaman>): APLRotation => {

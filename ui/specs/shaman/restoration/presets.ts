@@ -4,8 +4,12 @@ import { ConsumesSpec, Profession } from '@generated/proto/common';
 import { RestorationShaman_Options as RestorationShamanOptions } from '@generated/proto/shaman';
 import { SavedTalents } from '@generated/proto/ui';
 
+import Phase1BisGearJson from './gear_sets/phase1_bis.gear.siml';
 import ChainHealApl from './rotations/chain_heal.apl.json';
 import ManaFirstApl from './rotations/mana_first.apl.json';
+
+// From the Wowhead Forever gear planner's Phase 1 BiS for a Dwarf Restoration Shaman.
+export const Phase1BisGear = PresetUtils.makePresetGear('Phase 1 BiS', Phase1BisGearJson);
 
 export const ChainHealRotation = PresetUtils.makePresetAPLRotation('Chain Heal', ChainHealApl);
 export const ManaFirstRotation = PresetUtils.makePresetAPLRotation('Chain Heal (Rank 1 Riptide)', ManaFirstApl);
