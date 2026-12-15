@@ -1476,6 +1476,12 @@ func TestReplayStatWeightsAllFights(t *testing.T) {
 		proto.Stat_StatCritRating, proto.Stat_StatHasteRating, proto.Stat_StatStamina, proto.Stat_StatArmor,
 		proto.Stat_StatFireResistance, proto.Stat_StatFrostResistance, proto.Stat_StatNatureResistance,
 		proto.Stat_StatShadowResistance, proto.Stat_StatArcaneResistance}
+	// SCRATCH_NO_HEALER_HITS: the shaman takes no damage, so only the healing stats are weighed.
+	var set map[string]float64
+	if os.Getenv("SCRATCH_NO_HEALER_HITS") != "" {
+		set = map[string]float64{"Healer takes its hits": 0}
+		statList = statList[:6]
+	}
 	names := map[proto.Stat]string{proto.Stat_StatMP5: "MP5", proto.Stat_StatSpirit: "Spirit", proto.Stat_StatIntellect: "Int",
 		proto.Stat_StatHealingPower: "HealP", proto.Stat_StatCritRating: "Crit", proto.Stat_StatHasteRating: "Haste",
 		proto.Stat_StatStamina: "Stam", proto.Stat_StatArmor: "Armor", proto.Stat_StatFireResistance: "FireR",
@@ -1489,7 +1495,7 @@ func TestReplayStatWeightsAllFights(t *testing.T) {
 	sum := map[proto.Stat]float64{}
 	var total float64
 	for _, path := range paths {
-		req := replayFightFile(t, scratchRequest(t, build, selfSave(t, 10622, "50%"), 0, 0, 3000), nil, path)
+		req := replayFightFile(t, scratchRequest(t, build, selfSave(t, 10622, "50%"), 0, 0, 3000), set, path)
 		base := core.RunRaidSim(req)
 		if base.Error != nil {
 			t.Fatal(base.Error.Message)
