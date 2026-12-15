@@ -10,6 +10,7 @@ package restoration
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -823,7 +824,12 @@ func TestHealingFightStatWeights(t *testing.T) {
 
 // The log replay fight with the timeline from SCRATCH_TIMELINE, its inputs changed by set.
 func replayFight(t *testing.T, req *proto.RaidSimRequest, set map[string]float64) *proto.RaidSimRequest {
-	data, err := os.ReadFile(os.Getenv("SCRATCH_TIMELINE"))
+	return replayFightFile(t, req, set, os.Getenv("SCRATCH_TIMELINE"))
+}
+
+// The log replay fight with the timeline at path, its inputs changed by set.
+func replayFightFile(t *testing.T, req *proto.RaidSimRequest, set map[string]float64, path string) *proto.RaidSimRequest {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal("set SCRATCH_TIMELINE to a wcl_timeline export: ", err)
 	}
@@ -839,6 +845,13 @@ func replayFight(t *testing.T, req *proto.RaidSimRequest, set map[string]float64
 		}
 	}
 	target.HealingTimeline = tl
+	// A dummy for each logged player but the replaced one, up to a 40-player raid; the healer's party holds four.
+	req.Raid = googleProto.Clone(req.Raid).(*proto.Raid)
+	dummies := int32(min(39, max(9, len(tl.Players)-1)))
+	req.Raid.TargetDummies = dummies
+	for len(req.Raid.Parties) < 1+int((dummies-4+4)/5) {
+		req.Raid.Parties = append(req.Raid.Parties, &proto.Party{})
+	}
 	req.Encounter = googleProto.Clone(req.Encounter).(*proto.Encounter)
 	req.Encounter.Targets = []*proto.Target{target}
 	req.Encounter.Duration = tl.Duration
@@ -1448,4 +1461,135 @@ func TestReplaySurvivalStatWeights(t *testing.T) {
 		fmt.Printf("  damage %3.0f%%, +%.0f res: chance of death %4.1f%%, eff HPS %.0f |%s\n", scale, extra,
 			100*base.RaidMetrics.Parties[0].Players[0].ChanceOfDeath, base.RaidMetrics.Parties[0].Players[0].Hps.Avg, line)
 	}
+}
+
+// Stat weights over every timeline matching SCRATCH_TIMELINES (a glob), the shaman taking its hits: each fight's,
+// then all of them together, each weighted by its length, which is the healing a point adds over all of them.
+func TestReplayStatWeightsAllFights(t *testing.T) {
+	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
+	if len(paths) == 0 {
+		t.Fatal("set SCRATCH_TIMELINES to a glob of wcl_timeline exports")
+	}
+	sort.Strings(paths)
+	build := "-2552000100002-3530003315013151"
+	statList := []proto.Stat{proto.Stat_StatMP5, proto.Stat_StatSpirit, proto.Stat_StatIntellect, proto.Stat_StatHealingPower,
+		proto.Stat_StatCritRating, proto.Stat_StatHasteRating, proto.Stat_StatStamina, proto.Stat_StatArmor,
+		proto.Stat_StatFireResistance, proto.Stat_StatFrostResistance, proto.Stat_StatNatureResistance,
+		proto.Stat_StatShadowResistance, proto.Stat_StatArcaneResistance}
+	names := map[proto.Stat]string{proto.Stat_StatMP5: "MP5", proto.Stat_StatSpirit: "Spirit", proto.Stat_StatIntellect: "Int",
+		proto.Stat_StatHealingPower: "HealP", proto.Stat_StatCritRating: "Crit", proto.Stat_StatHasteRating: "Haste",
+		proto.Stat_StatStamina: "Stam", proto.Stat_StatArmor: "Armor", proto.Stat_StatFireResistance: "FireR",
+		proto.Stat_StatFrostResistance: "FrostR", proto.Stat_StatNatureResistance: "NatR",
+		proto.Stat_StatShadowResistance: "ShadR", proto.Stat_StatArcaneResistance: "ArcR"}
+	header := fmt.Sprintf("  %-34s %5s %6s %6s", "fight", "secs", "death", "HPS")
+	for _, s := range statList {
+		header += fmt.Sprintf(" %6s", names[s])
+	}
+	fmt.Println(header)
+	sum := map[proto.Stat]float64{}
+	var total float64
+	for _, path := range paths {
+		req := replayFightFile(t, scratchRequest(t, build, selfSave(t, 10622, "50%"), 0, 0, 3000), nil, path)
+		base := core.RunRaidSim(req)
+		if base.Error != nil {
+			t.Fatal(base.Error.Message)
+		}
+		// A fight the shaman nearly always dies in has weights of noise: listed, left out of the total.
+		if death := base.RaidMetrics.Parties[0].Players[0].ChanceOfDeath; death > 0.9 {
+			fmt.Printf("  %-34s left out: chance of death %.0f%%\n", filepath.Base(path), 100*death)
+			continue
+		}
+		res := core.StatWeights(&proto.StatWeightsRequest{
+			Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+			SimOptions:   &proto.SimOptions{Iterations: 3000, RandomSeed: 101},
+			StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+		})
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		d := req.Encounter.Duration
+		total += d
+		p := base.RaidMetrics.Parties[0].Players[0]
+		line := fmt.Sprintf("  %-34s %5.0f %5.1f%% %6.0f", filepath.Base(path)+" "+req.Encounter.Targets[0].HealingTimeline.Name, d, 100*p.ChanceOfDeath, p.Hps.Avg)
+		for _, s := range statList {
+			sum[s] += d * res.Hps.Weights.Stats[s]
+			line += fmt.Sprintf(" %6.2f", res.Hps.EpValues.Stats[s])
+		}
+		fmt.Println(line)
+	}
+	line := fmt.Sprintf("  %-34s %5.0f %6s %6s", "ALL, by length", total, "", "")
+	for _, s := range statList {
+		line += fmt.Sprintf(" %6.2f", sum[s]/sum[proto.Stat_StatHealingPower])
+	}
+	fmt.Println(line)
+}
+
+// The preset with a line ahead of everything: spell on self below pct health.
+func selfSave(t *testing.T, spell int32, pct string) *proto.APLRotation {
+	rot := riptideTargets(t, nil, nil, nil)
+	line := fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":%d},"target":{"type":"Self"}},"condition":{"cmp":{"op":"OpLt","lhs":{"currentHealthPercent":{"sourceUnit":{"type":"Self"}}},"rhs":{"const":{"val":"%s"}}}}}}`, spell, pct)
+	item := &proto.APLListItem{}
+	if err := protojson.Unmarshal([]byte(line), item); err != nil {
+		t.Fatal(err)
+	}
+	rot.PriorityList = append([]*proto.APLListItem{item}, rot.PriorityList...)
+	return rot
+}
+
+// Self-preservation rules across every timeline matching SCRATCH_TIMELINES: chance of death and effective HPS.
+func TestSelfPreservation(t *testing.T) {
+	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
+	sort.Strings(paths)
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"none (most injured only)", riptideTargets(t, nil, nil, nil)},
+		{"CH on self <50%", selfSave(t, 10622, "50%")},
+		{"LHW on self <40%", selfSave(t, 10468, "40%")},
+		{"LHW on self <50%", selfSave(t, 10468, "50%")},
+		{"HW R8 on self <50%", selfSave(t, 10396, "50%")},
+	}
+	fmt.Printf("  %-36s", "fight")
+	for _, r := range rots {
+		fmt.Printf(" | %-24s", r.name)
+	}
+	fmt.Println()
+	for _, path := range paths {
+		var name string
+		line := ""
+		for _, r := range rots {
+			req := replayFightFile(t, scratchRequest(t, "-2552000100002-3530003315013151", r.rot, 0, 0, 1000), nil, path)
+			name = req.Encounter.Targets[0].HealingTimeline.Name
+			res := core.RunRaidSim(req)
+			if res.Error != nil {
+				t.Fatal(res.Error.Message)
+			}
+			p := res.RaidMetrics.Parties[0].Players[0]
+			line += fmt.Sprintf(" | death %5.1f%% HPS %5.0f   ", 100*p.ChanceOfDeath, p.Hps.Avg)
+		}
+		fmt.Printf("  %-36s%s\n", filepath.Base(path)[:18]+" "+name, line)
+	}
+}
+
+// When the shaman dies in the replay at SCRATCH_TIMELINE, over a few seeds, with the CH-on-self-below-50% rule.
+func TestReplayDeathTimes(t *testing.T) {
+	var times []string
+	for seed := int64(1); seed <= 20; seed++ {
+		req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", selfSave(t, 10622, "50%"), 0, 0, 1), nil)
+		req.SimOptions.Debug = true
+		req.SimOptions.RandomSeed = seed
+		res := core.RunRaidSim(req)
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		at := "lived"
+		for _, l := range strings.Split(res.Logs, "\n") {
+			if strings.HasSuffix(l, "Dead") {
+				at = strings.SplitN(strings.TrimPrefix(l, "["), "]", 2)[0]
+			}
+		}
+		times = append(times, at)
+	}
+	fmt.Println("  deaths at:", strings.Join(times, " "))
 }
