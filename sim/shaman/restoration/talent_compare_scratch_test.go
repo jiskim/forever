@@ -1231,7 +1231,8 @@ func TestRiptideTankVsDps(t *testing.T) {
 		return &proto.UnitReference{Type: proto.UnitReference_Player, Index: i}
 	}
 	random := &proto.UnitReference{Type: proto.UnitReference_RandomFriendlyTarget}
-	mt, ot := player(6), player(2)
+	mt, ot := scratchTanks()
+	_ = player
 	rots := []struct {
 		name string
 		rot  *proto.APLRotation
@@ -1244,7 +1245,7 @@ func TestRiptideTankVsDps(t *testing.T) {
 		{"most injured + CH from MT when it pays", riptideTargets(t, nil, nil, mt)},
 	}
 	for _, scale := range []float64{100, 150} {
-		fmt.Printf("\n=== log replay (Chillhowl, 176 s), damage %.0f%%\n  %-40s %8s %9s %8s\n", scale, "rotation", "eff HPS", "overheal", "CH tgts")
+		fmt.Printf("\n=== log replay, damage %.0f%%\n  %-40s %8s %9s %8s\n", scale, "rotation", "eff HPS", "overheal", "CH tgts")
 		for _, r := range rots {
 			res := healingFightRun(t, replayFight(t, scratchRequest(t, build, r.rot, 0, 0, 1000), map[string]float64{"Damage scale %": scale}))
 			fmt.Printf("  %-40s %8.1f %8.1f%% %8.2f\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chTargets)
@@ -1255,7 +1256,7 @@ func TestRiptideTankVsDps(t *testing.T) {
 // Riptide targets as the other healers' logged healing grows, so more of ours gets sniped.
 func TestRiptideTargetsUnderSnipes(t *testing.T) {
 	build := "-2552000100002-3530003315013151"
-	mt, ot := &proto.UnitReference{Type: proto.UnitReference_Player, Index: 6}, &proto.UnitReference{Type: proto.UnitReference_Player, Index: 2}
+	mt, ot := scratchTanks()
 	rots := []struct {
 		name string
 		rot  *proto.APLRotation
@@ -1272,4 +1273,13 @@ func TestRiptideTargetsUnderSnipes(t *testing.T) {
 			fmt.Printf("  %-40s %8.1f %8.1f%%\n", r.name, res.hps, 100*(1-res.hps/res.raw))
 		}
 	}
+}
+
+// The replay's main and off tank by raid index, from SCRATCH_TANKS ("main,off"); 6,2 fits the Chillhowl sample.
+func scratchTanks() (*proto.UnitReference, *proto.UnitReference) {
+	mt, ot := int32(6), int32(2)
+	if v := os.Getenv("SCRATCH_TANKS"); v != "" {
+		fmt.Sscanf(v, "%d,%d", &mt, &ot)
+	}
+	return &proto.UnitReference{Type: proto.UnitReference_Player, Index: mt}, &proto.UnitReference{Type: proto.UnitReference_Player, Index: ot}
 }
