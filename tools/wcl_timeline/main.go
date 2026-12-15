@@ -1,8 +1,9 @@
 // Exports one Warcraft Logs fight as a healing timeline: the raid's players with their maximum health,
 // every hit they took, and where they stood over time, for the sim's log replay fight.
 //
-//	go run ./tools/wcl_timeline -fight 85 -o timeline.json https://forever.warcraftlogs.com/reports/<code>
+//	go run ./tools/wcl_timeline -fight 85 -healer Gholiat -o timeline.json https://forever.warcraftlogs.com/reports/<code>
 //
+// The output is the HealingTimeline proto as JSON, for the Healing: Log Replay target's healing_timeline.
 // Credentials: WCL_CLIENT_ID and WCL_CLIENT_SECRET from the environment, else KEY=VALUE lines in
 // ~/.config/warcraftlogs/credentials. Client credentials reach public reports only.
 package main
@@ -54,12 +55,21 @@ type Heal struct {
 	Overheal float64 `json:"overheal"` // What it would have restored past full health.
 	Ability  int     `json:"ability"`
 	Tick     bool    `json:"tick,omitempty"`
+	// A Prayer of Mending proc: the replay simulates those, since they answer heals.
+	PrayerOfMending bool `json:"prayerOfMending,omitempty"`
+}
+
+type Cast struct {
+	T      float64 `json:"t"`
+	Source int     `json:"source"`
+	Target int     `json:"target"`
 }
 
 type Spot struct {
 	T      float64 `json:"t"`
 	Player int     `json:"player"`
-	X, Y   float64 // Yards.
+	X      float64 `json:"x"` // Yards.
+	Y      float64 `json:"y"`
 }
 
 type Timeline struct {
@@ -71,11 +81,14 @@ type Timeline struct {
 	Hits      []Hit    `json:"hits"`
 	Heals     []Heal   `json:"heals"`
 	Positions []Spot   `json:"positions"`
+	Mending   []Cast   `json:"prayerOfMendingCasts"`
+	Replaced  int      `json:"replacedPlayer,omitempty"` // The healer the sim plays.
 }
 
 func main() {
 	fight := flag.Int("fight", 0, "fight id; taken from the link's fight= when 0")
 	out := flag.String("o", "", "output file; stdout when empty")
+	healer := flag.String("healer", "", "the player the sim heals in place of, by name")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		fail("usage: wcl_timeline [-fight N] [-o file] <report link or code>")
@@ -90,14 +103,24 @@ func main() {
 	token := accessToken()
 	api := pickAPI(token, code)
 	tl := export(api, token, code, *fight)
+	if *healer != "" {
+		for _, p := range tl.Players {
+			if strings.EqualFold(strings.Fields(p.Name)[0], *healer) || strings.EqualFold(p.Name, *healer) {
+				tl.Replaced = p.ID
+			}
+		}
+		if tl.Replaced == 0 {
+			fail("no player named " + *healer)
+		}
+	}
 	data, _ := json.MarshalIndent(tl, "", " ")
 	if *out == "" {
 		os.Stdout.Write(append(data, '\n'))
 	} else if err := os.WriteFile(*out, data, 0o644); err != nil {
 		fail(err.Error())
 	}
-	fmt.Fprintf(os.Stderr, "%s fight %d %q: %.0f s, %d players, %d hits, %d heals, %d positions (via %s)\n",
-		code, *fight, tl.Name, tl.Duration, len(tl.Players), len(tl.Hits), len(tl.Heals), len(tl.Positions), api)
+	fmt.Fprintf(os.Stderr, "%s fight %d %q: %.0f s, %d players, %d hits, %d heals, %d positions, %d Prayer of Mending casts (via %s)\n",
+		code, *fight, tl.Name, tl.Duration, len(tl.Players), len(tl.Hits), len(tl.Heals), len(tl.Positions), len(tl.Mending), api)
 }
 
 func fail(msg string) {
@@ -248,13 +271,17 @@ func export(api, token, code string, fightID int) Timeline {
 						Name    string `json:"name"`
 						SubType string `json:"subType"`
 					} `json:"actors"`
+					Abilities []struct {
+						GameID int    `json:"gameID"`
+						Name   string `json:"name"`
+					} `json:"abilities"`
 				} `json:"masterData"`
 			} `json:"report"`
 		} `json:"reportData"`
 	}
 	err := query(api, token, `query($c:String,$f:[Int]){reportData{report(code:$c){
 		fights(fightIDs:$f){id name startTime endTime}
-		masterData{actors(type:"Player"){id name subType}}}}}`, map[string]any{"c": code, "f": []int{fightID}}, &meta)
+		masterData{actors(type:"Player"){id name subType} abilities{gameID name}}}}}`, map[string]any{"c": code, "f": []int{fightID}}, &meta)
 	if err != nil {
 		fail("report: " + err.Error())
 	}
@@ -265,6 +292,12 @@ func export(api, token, code string, fightID int) Timeline {
 	f := rep.Fights[0]
 	tl := Timeline{Report: code, Fight: fightID, Name: f.Name, Duration: (f.EndTime - f.StartTime) / 1000}
 
+	mending := map[int]bool{}
+	for _, a := range rep.MasterData.Abilities {
+		if a.Name == "Prayer of Mending" {
+			mending[a.GameID] = true
+		}
+	}
 	players := map[int]*Player{}
 	for _, a := range rep.MasterData.Actors {
 		players[a.ID] = &Player{ID: a.ID, Name: a.Name, Class: a.SubType}
@@ -286,7 +319,7 @@ func export(api, token, code string, fightID int) Timeline {
 		tl.Positions = append(tl.Positions, Spot{T: at(e), Player: who, X: *e.X / 100, Y: *e.Y / 100})
 	}
 	for _, dataType := range []string{"DamageTaken", "Healing"} {
-		for _, e := range events(api, token, code, fightID, f.StartTime, f.EndTime, dataType) {
+		for _, e := range events(api, token, code, fightID, f.StartTime, f.EndTime, dataType, 0) {
 			note(e)
 			if dataType == "DamageTaken" && e.Type == "damage" && players[e.TargetID] != nil {
 				seen[e.TargetID] = true
@@ -295,10 +328,18 @@ func export(api, token, code string, fightID int) Timeline {
 			// Heals on players only; shields' absorbs are left out, the hits already carry them.
 			if dataType == "Healing" && e.Type == "heal" && players[e.TargetID] != nil {
 				seen[e.TargetID] = true
-				tl.Heals = append(tl.Heals, Heal{T: at(e), Source: e.SourceID, Target: e.TargetID, Amount: e.Amount, Overheal: e.Overheal, Ability: e.AbilityGameID, Tick: e.Tick})
+				tl.Heals = append(tl.Heals, Heal{T: at(e), Source: e.SourceID, Target: e.TargetID, Amount: e.Amount, Overheal: e.Overheal, Ability: e.AbilityGameID, Tick: e.Tick, PrayerOfMending: mending[e.AbilityGameID]})
 			}
 		}
 	}
+	for id := range mending {
+		for _, e := range events(api, token, code, fightID, f.StartTime, f.EndTime, "Casts", id) {
+			if e.Type == "cast" && players[e.TargetID] != nil {
+				tl.Mending = append(tl.Mending, Cast{T: at(e), Source: e.SourceID, Target: e.TargetID})
+			}
+		}
+	}
+	sort.SliceStable(tl.Mending, func(i, j int) bool { return tl.Mending[i].T < tl.Mending[j].T })
 	for id, p := range players {
 		if seen[id] {
 			tl.Players = append(tl.Players, *p)
@@ -311,8 +352,12 @@ func export(api, token, code string, fightID int) Timeline {
 	return tl
 }
 
-// Every event of the type in the fight, page by page.
-func events(api, token, code string, fightID int, start, end float64, dataType string) []event {
+// Every event of the type in the fight, page by page; of one ability only when ability is not 0.
+func events(api, token, code string, fightID int, start, end float64, dataType string, ability int) []event {
+	filter := ""
+	if ability != 0 {
+		filter = fmt.Sprintf(",abilityID:%d", ability)
+	}
 	var all []event
 	for from := start; ; {
 		var res struct {
@@ -326,7 +371,7 @@ func events(api, token, code string, fightID int, start, end float64, dataType s
 			} `json:"reportData"`
 		}
 		err := query(api, token, `query($c:String,$f:[Int],$s:Float,$e:Float){reportData{report(code:$c){
-			events(fightIDs:$f,startTime:$s,endTime:$e,dataType:`+dataType+`,includeResources:true,limit:10000){data nextPageTimestamp}}}}`,
+			events(fightIDs:$f,startTime:$s,endTime:$e,dataType:`+dataType+filter+`,includeResources:true,limit:10000){data nextPageTimestamp}}}}`,
 			map[string]any{"c": code, "f": []int{fightID}, "s": from, "e": end}, &res)
 		if err != nil {
 			fail(dataType + " events: " + err.Error())
