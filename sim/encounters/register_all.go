@@ -9,6 +9,7 @@ import (
 func init() {
 	AddDefaultPresetEncounter()
 	addMovementAI()
+	addHealingRandomAI()
 	addDynamicAddsAI()
 	addCustomBossAI()
 	addOnyxia()

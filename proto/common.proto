@@ -803,6 +803,8 @@ message UnitReference {
 		PreviousTarget = 8;
 		NextTarget = 9;
 		RandomFriendlyTarget = 10;
+		// The target dummy with the lowest health percent when the action is picked; roster order breaks ties.
+		MostInjuredFriendlyTarget = 11;
 	}
 
 	// The type of unit being referenced.

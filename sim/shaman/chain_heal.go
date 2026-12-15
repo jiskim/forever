@@ -8,8 +8,9 @@ import (
 	"github.com/wowsims/forever/sim/core/spelldata"
 )
 
-// The dummy roster represents allies in jump range. Known health deficits take priority;
-// equal deficits and untracked health use roster order.
+// The dummy roster represents allies. Known health deficits take priority; equal deficits and
+// untracked health use roster order. In a fight that places units, a jump reaches only an ally within
+// chainHealJumpYards of the last one healed, and the chain ends early when none is.
 func (shaman *Shaman) RegisterChainHeal() {
 	dummies := shaman.Env.Raid.GetTargetDummies()
 	spellData.ChainHeal.Each(func(_ int32, row *spelldata.Spell) {
@@ -25,13 +26,15 @@ func (shaman *Shaman) RegisterChainHeal() {
 				multiplier *= float64(heal.ChainAmp)
 			}
 			hit(target)
-			for _, dummy := range chainHealBounceOrder(dummies, target) {
-				if len(results) >= int(heal.ChainTargets) {
+			order := chainHealBounceOrder(dummies, target)
+			healed := []*core.Unit{target}
+			for len(results) < int(heal.ChainTargets) {
+				next := nextChainHealBounce(order, healed)
+				if next == nil {
 					break
 				}
-				if &dummy.Unit != target {
-					hit(&dummy.Unit)
-				}
+				hit(next)
+				healed = append(healed, next)
 			}
 			spell.DamageMultiplier = base
 			for _, result := range results {
@@ -59,4 +62,19 @@ func chainHealBounceOrder(dummies []*core.TargetDummy, primary *core.Unit) []*co
 		}
 	}
 	return dummies
+}
+
+// Classic's jump radius for chain spells, as the community gives it; the spell data carries none.
+// TODO: unverified for Forever.
+const chainHealJumpYards = 12.5
+
+// The first ally in order, not yet healed, within jump range of the last one healed.
+func nextChainHealBounce(order []*core.TargetDummy, healed []*core.Unit) *core.Unit {
+	last := healed[len(healed)-1]
+	for _, dummy := range order {
+		if !slices.Contains(healed, &dummy.Unit) && last.WithinYards(&dummy.Unit, chainHealJumpYards) {
+			return &dummy.Unit
+		}
+	}
+	return nil
 }

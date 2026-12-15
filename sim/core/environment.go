@@ -33,6 +33,9 @@ type Environment struct {
 	// checks which are otherwise helpful.
 	MeasuringStats bool
 
+	// Set by a healing fight: HPS counts only the health heals restore, overheal left out.
+	EffectiveHealingOnly bool
+
 	Raid      *Raid
 	Encounter Encounter
 	AllUnits  []*Unit

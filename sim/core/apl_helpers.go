@@ -14,6 +14,33 @@ type UnitReference struct {
 	fixedUnit          *Unit
 	targetLookupSource *Unit
 	randomFriendly     *randomFriendlyTarget
+	mostInjured        *mostInjuredTarget
+}
+
+// The most injured target dummy for an action pick, shared by every reference in its conditions and cast.
+type mostInjuredTarget struct {
+	units []*Unit
+	unit  *Unit
+}
+
+func (m *mostInjuredTarget) pick() {
+	m.unit = mostInjuredUnit(m.units)
+}
+
+// The unit with the lowest health percent, the first one when none has a health bar or they tie.
+func mostInjuredUnit(units []*Unit) *Unit {
+	best := units[0]
+	bestPercent := 1.0
+	for _, unit := range units {
+		percent := 1.0
+		if unit.HasHealthBar() && unit.MaxHealth() > 0 {
+			percent = unit.CurrentHealthPercent()
+		}
+		if percent < bestPercent {
+			best, bestPercent = unit, percent
+		}
+	}
+	return best
 }
 
 // One target dummy for an action pick, shared by every reference in its conditions and cast.
@@ -41,6 +68,8 @@ func (ur UnitReference) Get() *Unit {
 		return ur.fixedUnit
 	} else if ur.randomFriendly != nil {
 		return ur.randomFriendly.unit
+	} else if ur.mostInjured != nil {
+		return ur.mostInjured.unit
 	} else if ur.targetLookupSource != nil {
 		switch ur.Type {
 		case proto.UnitReference_PreviousTarget:
@@ -89,6 +118,16 @@ func (rot *APLRotation) getUnit(ref *proto.UnitReference, defaultRef *proto.Unit
 			rot.ValidationMessage(proto.LogLevel_Warning, "No target dummy found for the random friendly target")
 		}
 		return UnitReference{Type: ref.Type, randomFriendly: rot.randomFriendlyTarget}
+	} else if ref.Type == proto.UnitReference_MostInjuredFriendlyTarget {
+		if rot.mostInjuredTarget == nil {
+			dummies := MapSlice(rot.unit.Env.Raid.GetTargetDummies(), func(dummy *TargetDummy) *Unit { return &dummy.Unit })
+			if len(dummies) == 0 {
+				rot.ValidationMessage(proto.LogLevel_Warning, "No target dummy found for the most injured friendly target")
+				return UnitReference{}
+			}
+			rot.mostInjuredTarget = &mostInjuredTarget{units: dummies, unit: dummies[0]}
+		}
+		return UnitReference{Type: ref.Type, mostInjured: rot.mostInjuredTarget}
 	} else {
 		unitRef := NewUnitReference(ref, rot.unit)
 		if unitRef.Get() == nil {

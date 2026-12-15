@@ -42,6 +42,14 @@ func NewTargetDummy(dummyIndex int, party *Party, partyIndex int) *TargetDummy {
 	return td
 }
 
+// Sets the dummy's health pool and gives it a health bar, before the environment initializes. A dummy
+// takes no character effects, so its stats are set as well as its base stats.
+func (td *TargetDummy) EnableHealth(maxHealth float64) {
+	td.baseStats[stats.Health] = maxHealth
+	td.stats[stats.Health] = maxHealth
+	td.EnableHealthBar()
+}
+
 func (td *TargetDummy) GetCharacter() *Character {
 	return &td.Character
 }

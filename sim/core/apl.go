@@ -12,6 +12,7 @@ import (
 type APLRotation struct {
 	unit                 *Unit
 	randomFriendlyTarget *randomFriendlyTarget // Shared by conditions and casts during one action pick.
+	mostInjuredTarget    *mostInjuredTarget    // Likewise, picked once per action pick.
 	prepullActions       []*APLAction
 	priorityList         []*APLAction
 	groups               []*APLGroup
@@ -639,6 +640,9 @@ func (apl *APLRotation) getNextAction(sim *Simulation) *APLAction {
 	apl.evalGeneration++
 	if apl.randomFriendlyTarget != nil {
 		apl.randomFriendlyTarget.roll(sim)
+	}
+	if apl.mostInjuredTarget != nil {
+		apl.mostInjuredTarget.pick()
 	}
 
 	apl.lookLine = -1

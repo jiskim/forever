@@ -78,11 +78,13 @@ type Unit struct {
 	// How far this unit is from its target(s). Measured in yards.
 	StartDistanceFromTarget float64
 	DistanceFromTarget      float64
-	Moving                  bool
-	movementCallbacks       []MovementCallback
-	moveAura                *Aura
-	moveSpell               *Spell
-	movementAction          *MovementAction
+	// Where a fight that places units stands this one on the floor, Chain Heal's jumps reading it.
+	Position          Position
+	Moving            bool
+	movementCallbacks []MovementCallback
+	moveAura          *Aura
+	moveSpell         *Spell
+	movementAction    *MovementAction
 
 	// Environment in which this Unit exists. This will be nil until after the
 	// construction phase.
