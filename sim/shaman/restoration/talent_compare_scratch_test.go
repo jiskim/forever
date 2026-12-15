@@ -1283,3 +1283,46 @@ func scratchTanks() (*proto.UnitReference, *proto.UnitReference) {
 	}
 	return &proto.UnitReference{Type: proto.UnitReference_Player, Index: mt}, &proto.UnitReference{Type: proto.UnitReference_Player, Index: ot}
 }
+
+// Stat weights on the log replay, for the preset and Riptide on both tanks, as logged and with more sniping.
+func TestLogReplayStatWeights(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	mt, ot := scratchTanks()
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"Riptide most injured", riptideTargets(t, nil, nil, nil)},
+		{"Riptide R3 MT, R2 OT", riptideTargets(t, mt, ot, nil)},
+	}
+	statList := []proto.Stat{proto.Stat_StatMP5, proto.Stat_StatSpirit, proto.Stat_StatIntellect,
+		proto.Stat_StatHealingPower, proto.Stat_StatCritRating, proto.Stat_StatHasteRating}
+	names := map[proto.Stat]string{proto.Stat_StatMP5: "MP5", proto.Stat_StatSpirit: "Spirit", proto.Stat_StatIntellect: "Int",
+		proto.Stat_StatHealingPower: "HealP", proto.Stat_StatCritRating: "Crit", proto.Stat_StatHasteRating: "Haste"}
+	for _, set := range []map[string]float64{{"Other healing scale %": 100}, {"Other healing scale %": 150}, {"Damage scale %": 150}} {
+		fmt.Printf("\n=== %v\n", set)
+		for _, r := range rots {
+			req := replayFight(t, scratchRequest(t, build, r.rot, 0, 0, 10000), set)
+			res := core.StatWeights(&proto.StatWeightsRequest{
+				Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+				SimOptions:   &proto.SimOptions{Iterations: 10000, RandomSeed: 101},
+				StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+			})
+			if res.Error != nil {
+				t.Fatal(res.Error.Message)
+			}
+			ep := res.Hps.EpValues.Stats
+			order := append([]proto.Stat(nil), statList...)
+			sort.SliceStable(order, func(i, j int) bool { return ep[order[i]] > ep[order[j]] })
+			prio := ""
+			for i, s := range order {
+				if i > 0 {
+					prio += " > "
+				}
+				prio += names[s]
+			}
+			fmt.Printf("  %-22s HPS per HealP %.3f | MP5 %.2f Spirit %.2f Int %.2f HealP 1 Crit %.2f Haste %.2f | %s\n", r.name, res.Hps.Weights.Stats[proto.Stat_StatHealingPower],
+				ep[proto.Stat_StatMP5], ep[proto.Stat_StatSpirit], ep[proto.Stat_StatIntellect], ep[proto.Stat_StatCritRating], ep[proto.Stat_StatHasteRating], prio)
+		}
+	}
+}
