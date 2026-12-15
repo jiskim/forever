@@ -505,6 +505,9 @@ func (apl *APLRotation) DoNextAction(sim *Simulation) {
 	if sim.CurrentTime < 0 && !apl.unit.engagedBeforePull {
 		return
 	}
+	if apl.unit.Metrics.Died && apl.unit.Env.DeathStopsActions {
+		return
+	}
 
 	if apl.inLoop {
 		return

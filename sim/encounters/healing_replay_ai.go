@@ -11,7 +11,8 @@ import (
 
 // Plays a logged fight back on the target dummies: each logged player but the one the sim heals for becomes a
 // dummy with its logged health, hits, heals from everyone else and spot over time. The sim's healer follows the
-// replaced player's spots. Prayer of Mending is simulated rather than replayed, since its procs answer heals and
+// replaced player's spots and, unless turned off, takes its hits and the others' heals on it, with its own armor and
+// resistances on them, and stops when it dies, so Stamina, armor and resistances weigh in. // replaced player's spots. Prayer of Mending is simulated rather than replayed, since its procs answer heals and
 // the sim's heals land elsewhere than the replaced healer's did. HPS counts only the health heals restore.
 func addHealingReplayAI() {
 	core.AddPresetTarget(&core.PresetTarget{
@@ -32,6 +33,8 @@ func addHealingReplayAI() {
 				{Label: "Simulate Prayer of Mending", Tooltip: "Procs when its holder is hit or healed, then jumps; off drops it", InputType: proto.InputType_Bool, BoolValue: true},
 				{Label: "Prayer of Mending range (yards)", Tooltip: "How far a jump reaches", InputType: proto.InputType_Number, NumberValue: 20},
 				{Label: "Prayer of Mending jump delay (s)", Tooltip: "From a proc to the next holder; 0.34 s in the logs measured", InputType: proto.InputType_Number, NumberValue: 0.34},
+				{Label: "Healer takes its hits", Tooltip: "The replaced player's hits land on the sim healer, its own armor on the physical ones, and the others' heals on it too; it dies at 0 health and stops", InputType: proto.InputType_Bool, BoolValue: true},
+				{Label: "Healer damage variation %", Tooltip: "Each iteration scales the healer's hits by a random factor this far either side of 1, so the chance of death moves smoothly with Stamina and armor", InputType: proto.InputType_Number, NumberValue: 15},
 			},
 		},
 		AI: func() core.TargetAI { return &HealingReplayAI{} },
@@ -79,6 +82,11 @@ type HealingReplayAI struct {
 	mendingHeal            float64 // The average logged proc, overheal included.
 	mendingMetrics         map[*core.Unit]*core.ResourceMetrics
 
+	healerHit       bool
+	healerVariation float64
+	healerScale     float64                          // This iteration's factor on the healer's hits.
+	hitSpells       map[core.SpellSchool]*core.Spell // By the logged school mask; 0 for a hit dealt as it landed.
+
 	next          int
 	started       bool
 	holder        *core.Unit
@@ -100,9 +108,12 @@ func (ai *HealingReplayAI) Initialize(target *core.Target, config *proto.Target)
 	ai.mending = len(in) <= 2 || in[2].BoolValue
 	ai.mendingYards = max(0, num(3, 20))
 	ai.mendingDelay = core.DurationFromSeconds(max(0, num(4, 0.34)))
+	ai.healerHit = len(in) <= 5 || in[5].BoolValue
+	ai.healerVariation = min(1, max(0, num(6, 15))/100)
 
 	env := target.Env
 	env.EffectiveHealingOnly = true
+	env.DeathStopsActions = true
 	ai.timeline = config.HealingTimeline
 	if ai.timeline == nil {
 		return
@@ -116,6 +127,39 @@ func (ai *HealingReplayAI) Initialize(target *core.Target, config *proto.Target)
 		}
 	}
 	ai.units = map[int32]*core.Unit{tl.ReplacedPlayer: ai.healer}
+	if ai.healer == nil {
+		ai.healerHit = false
+	}
+	if ai.healerHit {
+		// One spell per school the healer is hit by, so its own armor or resistance takes its share. A hit from an
+		// export without the damage before mitigation lands as logged.
+		ai.hitSpells = map[core.SpellSchool]*core.Spell{}
+		for _, h := range tl.Hits {
+			school := core.SpellSchool(h.School)
+			if h.Player != tl.ReplacedPlayer || h.Unmitigated <= 0 || school == core.SpellSchoolNone {
+				school = core.SpellSchoolNone
+			}
+			if ai.hitSpells[school] != nil {
+				continue
+			}
+			flags := core.SpellFlagIgnoreAttackerModifiers | core.SpellFlagNoOnCastComplete
+			if school == core.SpellSchoolNone {
+				flags |= core.SpellFlagIgnoreModifiers | core.SpellFlagIgnoreResists
+			}
+			ai.hitSpells[school] = target.RegisterSpell(core.SpellConfig{
+				ActionID:         core.ActionID{SpellID: int32(school) + 1}.WithTag(31149),
+				SpellSchool:      max(school, core.SpellSchoolPhysical),
+				ProcMask:         core.ProcMaskEmpty,
+				Flags:            flags,
+				DamageMultiplier: 1,
+				ApplyEffects:     func(*core.Simulation, *core.Unit, *core.Spell) {},
+			})
+		}
+		if ai.mending {
+			healer := ai.healer
+			healer.OnHealed = append(healer.OnHealed, func(sim *core.Simulation) { ai.trigger(sim, healer) })
+		}
+	}
 	dummies := env.Raid.GetTargetDummies()
 	players := append([]*proto.HealingTimeline_Player(nil), tl.Players...)
 	sort.Slice(players, func(i, j int) bool { return players[i].Id < players[j].Id })
@@ -154,9 +198,9 @@ func (ai *HealingReplayAI) Initialize(target *core.Target, config *proto.Target)
 			mendingID = h.Ability
 			continue
 		}
-		// Heals on the replaced player still set off a Prayer of Mending it holds; the sim healer's health is not replayed.
+		// Heals on the replaced player set off a Prayer of Mending it holds, and heal the sim healer when it takes its hits.
 		if unit := ai.units[h.Target]; unit != nil && h.Source != tl.ReplacedPlayer {
-			if unit != ai.healer {
+			if unit != ai.healer || ai.healerHit {
 				metric(unit, h.Ability)
 			}
 			add(h.T, replayHeal, i)
@@ -167,6 +211,9 @@ func (ai *HealingReplayAI) Initialize(target *core.Target, config *proto.Target)
 		ai.mendingMetrics = map[*core.Unit]*core.ResourceMetrics{}
 		for _, dummy := range ai.dummies {
 			ai.mendingMetrics[dummy] = dummy.NewHealthMetrics(core.ActionID{SpellID: mendingID})
+		}
+		if ai.healerHit {
+			ai.mendingMetrics[ai.healer] = ai.healer.NewHealthMetrics(core.ActionID{SpellID: mendingID})
 		}
 	}
 	for i, h := range tl.Hits {
@@ -192,7 +239,8 @@ func (ai *HealingReplayAI) Initialize(target *core.Target, config *proto.Target)
 	})
 }
 
-func (ai *HealingReplayAI) Reset(_ *core.Simulation) {
+func (ai *HealingReplayAI) Reset(sim *core.Simulation) {
+	ai.healerScale = 1 + ai.healerVariation*(2*sim.RandomFloat("Healer damage variation")-1)
 	ai.started = false
 	ai.next = 0
 	ai.holder = nil
@@ -256,14 +304,18 @@ func (ai *HealingReplayAI) apply(sim *core.Simulation, e replayEvent) {
 	case replayHit:
 		h := tl.Hits[e.i]
 		unit := ai.units[h.Player]
-		if unit != ai.healer && unit.CurrentHealth() > 0 {
+		if unit == ai.healer {
+			if ai.healerHit && !unit.Metrics.Died {
+				ai.hitHealer(sim, h)
+			}
+		} else if unit.CurrentHealth() > 0 {
 			unit.RemoveHealth(sim, min(h.Amount*ai.damageScale, unit.CurrentHealth()))
 		}
 		ai.trigger(sim, unit) // A hit with all of it absorbed still counts as taken.
 	case replayHeal:
 		h := tl.Heals[e.i]
 		unit := ai.units[h.Target]
-		if amount := (h.Amount + h.Overheal) * ai.healScale; amount > 0 && unit != ai.healer {
+		if amount := (h.Amount + h.Overheal) * ai.healScale; amount > 0 && (unit != ai.healer || ai.healerHit && !unit.Metrics.Died) {
 			unit.GainHealth(sim, amount, ai.metrics[unit][h.Ability])
 		}
 		ai.trigger(sim, unit)
@@ -284,7 +336,7 @@ func (ai *HealingReplayAI) trigger(sim *core.Simulation, unit *core.Unit) {
 	charges := ai.holderCharges - 1
 
 	ai.holder, ai.holderCharges = nil, 0 // Before the heal, which lands on it again.
-	if unit != ai.healer && ai.mendingHeal > 0 {
+	if (unit != ai.healer || ai.healerHit && !unit.Metrics.Died) && ai.mendingHeal > 0 {
 		unit.GainHealth(sim, ai.mendingHeal*ai.healScale, ai.mendingMetrics[unit])
 	}
 	if charges == 0 {
@@ -301,10 +353,10 @@ func (ai *HealingReplayAI) trigger(sim *core.Simulation, unit *core.Unit) {
 	}
 
 	// It jumps to the most injured in range: 32 of 43 logged jumps went to the lowest health percent, and every
-	// one went to an injured player while one was in range. The sim healer's health is not replayed, so it counts
-	// as full. Equal health picks at random.
+	// one went to an injured player while one was in range. The sim healer counts as full unless it takes its
+	// hits. Equal health picks at random.
 	healthOf := func(u *core.Unit) float64 {
-		if u == ai.healer || !u.HasHealthBar() {
+		if u == ai.healer && !ai.healerHit || !u.HasHealthBar() {
 			return 1
 		}
 		return u.CurrentHealthPercent()
@@ -325,4 +377,24 @@ func (ai *HealingReplayAI) trigger(sim *core.Simulation, unit *core.Unit) {
 	if ai.target.NextRotationActionAt() > ai.jumps[0].at {
 		ai.target.WaitUntil(sim, ai.jumps[0].at)
 	}
+}
+
+// A hit on the sim healer from before armor and resists, so its own take their share; a shield's share comes
+// off first, as it did in the log. An export without that lands the hit as logged.
+func (ai *HealingReplayAI) hitHealer(sim *core.Simulation, h *proto.HealingTimeline_Hit) {
+	scale := ai.damageScale * ai.healerScale
+	school := core.SpellSchool(h.School)
+	if h.Unmitigated <= 0 || school == core.SpellSchoolNone {
+		if h.Amount > 0 {
+			spell := ai.hitSpells[core.SpellSchoolNone]
+			spell.CalcAndDealDamage(sim, ai.healer, h.Amount*scale, spell.OutcomeAlwaysHit)
+		}
+		return
+	}
+	landed := 1.0
+	if h.Amount+h.Absorbed > 0 {
+		landed = h.Amount / (h.Amount + h.Absorbed)
+	}
+	spell := ai.hitSpells[school]
+	spell.CalcAndDealDamage(sim, ai.healer, h.Unmitigated*landed*scale, spell.OutcomeAlwaysHit)
 }

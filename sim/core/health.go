@@ -351,6 +351,9 @@ func (character *Character) Died(sim *Simulation) {
 	if sim.Log != nil {
 		character.Log(sim, "Dead")
 	}
+	if character.Env.DeathStopsActions {
+		character.Interrupt(sim)
+	}
 }
 
 func (character *Character) applyHealingModel(healingModel *proto.HealingModel) {

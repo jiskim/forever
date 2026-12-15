@@ -35,6 +35,9 @@ type Environment struct {
 
 	// Set by a healing fight: HPS counts only the health heals restore, overheal left out.
 	EffectiveHealingOnly bool
+	// A player that dies stops acting: its cast in progress ends and its rotation stops. The healing fights set
+	// it, so a healer's death costs the healing it would have done. Elsewhere a death is only counted.
+	DeathStopsActions bool
 
 	Raid      *Raid
 	Encounter Encounter

@@ -44,6 +44,10 @@ type Hit struct {
 	Amount   float64 `json:"amount"`   // Health lost.
 	Absorbed float64 `json:"absorbed"` // Taken by a shield instead: healing of a kind, kept apart.
 	Ability  int     `json:"ability"`
+	// Before armor, resists and absorbs, and the ability's school mask (1 physical), so the sim can put its
+	// own healer's armor on a physical hit.
+	Unmitigated float64 `json:"unmitigated,omitempty"`
+	School      int     `json:"school,omitempty"`
 }
 
 // A heal someone in the raid cast, replayed in full so it overheals in the sim wherever it finds less to heal.
@@ -246,6 +250,7 @@ type event struct {
 	TargetID      int      `json:"targetID"`
 	AbilityGameID int      `json:"abilityGameID"`
 	Amount        float64  `json:"amount"`
+	Unmitigated   float64  `json:"unmitigatedAmount"`
 	Absorbed      float64  `json:"absorbed"`
 	Overheal      float64  `json:"overheal"`
 	Tick          bool     `json:"tick"`
@@ -274,6 +279,7 @@ func export(api, token, code string, fightID int) Timeline {
 					Abilities []struct {
 						GameID int    `json:"gameID"`
 						Name   string `json:"name"`
+						Type   string `json:"type"` // The school mask, as text.
 					} `json:"abilities"`
 				} `json:"masterData"`
 			} `json:"report"`
@@ -281,7 +287,7 @@ func export(api, token, code string, fightID int) Timeline {
 	}
 	err := query(api, token, `query($c:String,$f:[Int]){reportData{report(code:$c){
 		fights(fightIDs:$f){id name startTime endTime}
-		masterData{actors(type:"Player"){id name subType} abilities{gameID name}}}}}`, map[string]any{"c": code, "f": []int{fightID}}, &meta)
+		masterData{actors(type:"Player"){id name subType} abilities{gameID name type}}}}}`, map[string]any{"c": code, "f": []int{fightID}}, &meta)
 	if err != nil {
 		fail("report: " + err.Error())
 	}
@@ -293,7 +299,9 @@ func export(api, token, code string, fightID int) Timeline {
 	tl := Timeline{Report: code, Fight: fightID, Name: f.Name, Duration: (f.EndTime - f.StartTime) / 1000}
 
 	mending := map[int]bool{}
+	school := map[int]int{}
 	for _, a := range rep.MasterData.Abilities {
+		school[a.GameID], _ = strconv.Atoi(a.Type)
 		if a.Name == "Prayer of Mending" {
 			mending[a.GameID] = true
 		}
@@ -323,7 +331,8 @@ func export(api, token, code string, fightID int) Timeline {
 			note(e)
 			if dataType == "DamageTaken" && e.Type == "damage" && players[e.TargetID] != nil {
 				seen[e.TargetID] = true
-				tl.Hits = append(tl.Hits, Hit{T: at(e), Player: e.TargetID, Amount: e.Amount, Absorbed: e.Absorbed, Ability: e.AbilityGameID})
+				tl.Hits = append(tl.Hits, Hit{T: at(e), Player: e.TargetID, Amount: e.Amount, Absorbed: e.Absorbed, Ability: e.AbilityGameID,
+					Unmitigated: e.Unmitigated, School: school[e.AbilityGameID]})
 			}
 			// Heals on players only; shields' absorbs are left out, the hits already carry them.
 			if dataType == "Healing" && e.Type == "heal" && players[e.TargetID] != nil {

@@ -686,6 +686,8 @@ message HealingTimeline {
 		double amount = 3; // Health lost.
 		double absorbed = 4; // Taken by a shield instead, so never health to heal.
 		int32 ability = 5;
+		double unmitigated = 6; // Before armor, resists and absorbs; 0 in exports that predate it.
+		int32 school = 7; // The ability's school mask as the log gives it: 1 physical.
 	}
 	message Heal {
 		double t = 1;
