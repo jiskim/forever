@@ -53,6 +53,7 @@ import {
 	APLValueDruidExcessEnergy,
 	APLValueEncounterInArea,
 	APLValueEnergyTimeToTarget,
+	APLValueFiveSecondRuleRemaining,
 	APLValueFrontOfTarget,
 	APLValueGCDIsReady,
 	APLValueGCDTimeToReady,
@@ -485,6 +486,17 @@ export const valueKinds: { [f in ValidAPLValueKind]: ValueKindModel<APLValueImpl
 			return !isPrepull && clss !== Class.ClassRogue && clss !== Class.ClassWarrior;
 		},
 		fields: [unitFieldConfig('sourceUnit', 'self_and_pets')],
+	}),
+	fiveSecondRuleRemaining: inputBuilder({
+		label: i18n.t('rotation_tab.apl.values.five_second_rule_remaining.label'),
+		submenu: ['resources', 'mana'],
+		shortDescription: i18n.t('rotation_tab.apl.values.five_second_rule_remaining.tooltip'),
+		newValue: APLValueFiveSecondRuleRemaining.create,
+		includeIf(player: Player<any>, isPrepull: boolean) {
+			const clss = player.getClass();
+			return !isPrepull && clss !== Class.ClassRogue && clss !== Class.ClassWarrior;
+		},
+		fields: [],
 	}),
 	maxMana: inputBuilder({
 		label: i18n.t('rotation_tab.apl.values.max_mana.label'),

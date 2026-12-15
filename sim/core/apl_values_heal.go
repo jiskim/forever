@@ -69,3 +69,21 @@ func (value *APLValueSpellEffectiveHeal) String() string {
 	}
 	return fmt.Sprintf("Effective Heal(%s, %s)", value.spell.ActionID, rate)
 }
+
+// How long until Spirit mana regen resumes, so a rotation can let the five-second rule run out on purpose.
+type APLValueFiveSecondRuleRemaining struct {
+	DefaultAPLValueImpl
+	unit *Unit
+}
+
+func (value *APLValueFiveSecondRuleRemaining) Type() proto.APLValueType {
+	return proto.APLValueType_ValueTypeDuration
+}
+
+func (value *APLValueFiveSecondRuleRemaining) GetDuration(sim *Simulation) time.Duration {
+	return max(0, value.unit.PseudoStats.FiveSecondRuleRefreshTime-sim.CurrentTime)
+}
+
+func (value *APLValueFiveSecondRuleRemaining) String() string {
+	return "Five Second Rule Remaining"
+}

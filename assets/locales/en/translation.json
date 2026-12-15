@@ -2069,6 +2069,10 @@
 					"label": "Current Mana",
 					"tooltip": "Amount of currently available Mana of the unit."
 				},
+				"five_second_rule_remaining": {
+					"label": "Five Second Rule Remaining",
+					"tooltip": "Time until Spirit mana regen resumes after the last mana spent; 0 while it regenerates."
+				},
 				"current_mana_percent": {
 					"label": "Current Mana (%)",
 					"tooltip": "Amount of currently available Mana of the unit, as a percentage."

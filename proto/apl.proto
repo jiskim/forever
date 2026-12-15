@@ -262,6 +262,7 @@ APLValueWarlockAssignedCurseIsActive warlock_assigned_curse_is_active = 59;
 		APLValueHunterWeaveWindow hunter_weave_window = 150;
 		APLValueInjuredInChainRange injured_in_chain_range = 151;
 		APLValueSpellEffectiveHeal spell_effective_heal = 152;
+		APLValueFiveSecondRuleRemaining five_second_rule_remaining = 153;
 
 		// Variable reference
 		APLValueVariableRef variable_ref = 111;
@@ -709,6 +710,8 @@ message APLValueSpellExpectedDpet {
 // The healing a heal on the target would land right now with crits averaged in and no overheal: each target's
 // expected heal held to its missing health, summed over a chain heal's bounces. Only heals that state an expected
 // effective heal have one.
+// How long until the unit's Spirit mana regen resumes after its last mana spend; 0 while it regenerates.
+message APLValueFiveSecondRuleRemaining {}
 message APLValueSpellEffectiveHeal {
 	ActionID spell_id = 1;
 	UnitReference target_unit = 2;
