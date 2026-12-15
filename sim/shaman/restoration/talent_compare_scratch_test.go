@@ -1,0 +1,625 @@
+//go:build scratch
+
+package restoration
+
+// Scratch comparison, not part of the suite: run with
+//   go test ./sim/shaman/restoration -run TestTalentCompareScratch -v -count=1
+// Compares dropping Tidal Focus, Improved Healing Wave or Tidal Mastery to 3/5,
+// and prices each loss in MP5 through a measured MP5 weight.
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	googleProto "google.golang.org/protobuf/proto"
+
+	"github.com/wowsims/forever/sim/core"
+	"github.com/wowsims/forever/sim/core/proto"
+)
+
+const waterShield = `{"action":{"castSpell":{"spellId":{"spellId":408510}},"condition":{"not":{"val":{"auraIsActive":{"auraId":{"spellId":408510}}}}}}}`
+
+const manaHeader = `
+{"action":{"castSpell":{"spellId":{"otherId":"OtherActionResourcePotion"}},"condition":{"cmp":{"op":"OpLt","lhs":{"currentManaPercent":{}},"rhs":{"const":{"val":"60%"}}}}}},
+{"action":{"castSpell":{"spellId":{"itemId":12662}},"condition":{"cmp":{"op":"OpLt","lhs":{"currentManaPercent":{}},"rhs":{"const":{"val":"70%"}}}}}},
+{"action":{"castSpell":{"spellId":{"spellId":1325256}},"condition":{"cmp":{"op":"OpLe","lhs":{"currentManaPercent":{}},"rhs":{"const":{"val":"55%"}}}}}},`
+
+var scratchRotations = []struct{ name, body string }{
+	{"ChainHeal (preset)", "file:chain_heal"},
+	{"ChainHeal R1 Riptide (preset)", "file:mana_first"},
+	// The Chain Heal preset with only its filler (the last line, Chain Heal Rank 2) replaced.
+	{"HealingWave R10 (preset base)", "file:chain_heal|" + `{"action":{"castFriendlySpell":{"spellId":{"spellId":25357},"target":{"type":"Player","index":1}}}}`},
+	{"HealingWave R8 (preset base)", "file:chain_heal|" + `{"action":{"castFriendlySpell":{"spellId":{"spellId":10395},"target":{"type":"Player","index":1}}}}`},
+	{"Mixed HW R10/CH R2 (preset base)", "file:chain_heal|" + `{"action":{"resetSequence":{"sequenceName":"mix"},"condition":{"sequenceIsComplete":{"sequenceName":"mix"}}}},
+{"action":{"sequence":{"name":"mix","actions":[
+ {"castFriendlySpell":{"spellId":{"spellId":25357},"target":{"type":"Player","index":1}}},
+ {"castFriendlySpell":{"spellId":{"spellId":10622},"target":{"type":"Player","index":1}}}]}}}`},
+}
+
+var scratchTalents = []struct{ name, talents string }{
+	{"All three 5/5 (no IGW)", "-2552000100000-5530003315013151"},
+	{"Yours: Tidal Focus 3/5", "-2552000100002-5330003315013151"},
+	{"Imp Healing Wave 3/5", "-2552000100002-3530003315013151"},
+	{"Tidal Mastery 3/5", "-2552000100002-5530003313013151"},
+}
+
+func scratchRotation(t *testing.T, body string) *proto.APLRotation {
+	var data []byte
+	preset := strings.HasPrefix(body, "file:")
+	if preset {
+		var err error
+		file, filler, _ := strings.Cut(body[5:], "|")
+		data, err = os.ReadFile("../../../ui/specs/shaman/restoration/rotations/" + file + ".apl.json")
+		if filler != "" {
+			base := &proto.APLRotation{}
+			if err := protojson.Unmarshal(data, base); err != nil {
+				t.Fatal(err)
+			}
+			repl := &proto.APLRotation{}
+			if err := protojson.Unmarshal([]byte(`{"type":"TypeAPL","priorityList":[`+filler+`]}`), repl); err != nil {
+				t.Fatal(err)
+			}
+			base.PriorityList = append(base.PriorityList[:len(base.PriorityList)-1], repl.PriorityList...)
+			if data, err = protojson.Marshal(base); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		data = []byte(`{"type":"TypeAPL","priorityList":[` + waterShield + `,` + body + `]}`)
+	}
+	rot := &proto.APLRotation{}
+	if err := protojson.Unmarshal(data, rot); err != nil {
+		t.Fatal(err)
+	}
+	if preset {
+		ws := &proto.APLListItem{}
+		if err := protojson.Unmarshal([]byte(waterShield), ws); err != nil {
+			t.Fatal(err)
+		}
+		rot.PriorityList = append([]*proto.APLListItem{ws}, rot.PriorityList...)
+	}
+	return rot
+}
+
+func scratchRequest(t *testing.T, talents string, rot *proto.APLRotation, duration float64, mp5 float64, iters int32) *proto.RaidSimRequest {
+	build := core.GetTestBuildFromJSON(proto.Class_ClassPaladin, "../../../ui/specs/paladin/holy/builds", "holy_testing",
+		core.ItemFilter{}, nil, nil)
+	bonus := make([]float64, len(proto.Stat_name))
+	bonus[proto.Stat_StatMP5] = mp5
+	bonus[proto.Stat_StatMana] = scratchBonusMana
+	bonus[proto.Stat_StatSpirit] = scratchBonusSpirit
+	player := core.WithSpec(&proto.Player{
+		Class:              proto.Class_ClassShaman,
+		Race:               proto.Race_RaceDwarf,
+		Equipment:          scratchGear(),
+		Consumables:        build.Consumables,
+		BonusStats:         &proto.UnitStats{Stats: bonus},
+		TalentsString:      talents,
+		Rotation:           rot,
+		HealingModel:       build.HealingModel,
+		DistanceFromTarget: build.StartingDistance,
+		ReactionTimeMs:     build.ReactionTimeMs,
+		ReactionTimeMaxMs:  build.ReactionTimeMaxMs,
+	}, &proto.Player_RestorationShaman{RestorationShaman: &proto.RestorationShaman{
+		Options: &proto.RestorationShaman_Options{ClassOptions: &proto.ShamanOptions{}},
+	}})
+	raidBuffs := build.RaidBuffs
+	if os.Getenv("SCRATCH_NO_PRAYER_OF_SPIRIT") != "" {
+		raidBuffs = googleProto.Clone(build.RaidBuffs).(*proto.RaidBuffs)
+		raidBuffs.PrayerOfSpirit = false
+	}
+	raid := core.SinglePlayerRaidProto(player, build.PartyBuffs, raidBuffs, build.Debuffs)
+	raid.Parties = append(raid.Parties, &proto.Party{})
+	raid.TargetDummies = 9
+	enc := build.Encounter.Encounter
+	enc.Duration = duration
+	return &proto.RaidSimRequest{
+		Raid:       raid,
+		Encounter:  enc,
+		SimOptions: &proto.SimOptions{Iterations: iters, RandomSeed: 101},
+	}
+}
+
+type scratchResult struct {
+	hps   float64
+	casts map[int32]float64
+	mana  map[string]float64 // per 5 s, by source; "spent" is negative
+}
+
+func scratchRun(t *testing.T, req *proto.RaidSimRequest) scratchResult {
+	res := core.RunRaidSim(req)
+	if res.Error != nil {
+		t.Fatal(res.Error.Message)
+	}
+	p := res.RaidMetrics.Parties[0].Players[0]
+	casts := map[int32]float64{}
+	for _, a := range p.Actions {
+		for _, tg := range a.Targets {
+			casts[a.Id.GetSpellId()] += float64(tg.Casts) / float64(req.SimOptions.Iterations)
+		}
+	}
+	mana := map[string]float64{}
+	per5 := 5 / req.Encounter.Duration / float64(req.SimOptions.Iterations)
+	for _, r := range p.Resources {
+		if r.Type != proto.ResourceType_ResourceTypeMana {
+			continue
+		}
+		key := "regen"
+		switch {
+		case r.Gain < 0:
+			key = "spent"
+		case r.Id.GetSpellId() == 408511:
+			key = "waterShield"
+		case r.Id.GetSpellId() != 0 && r.Id.GetSpellId() != 1325256 && r.Id.GetSpellId() != 16190:
+			key = "regen"
+		}
+		if id := r.Id.GetSpellId(); id == 1325256 || (id >= 1325250 && id <= 1325260) {
+			key = "manaTide"
+		}
+		if r.Id.GetItemId() != 0 || r.Id.GetOtherId() != 0 && r.Gain > 0 && r.Id.GetOtherId() != proto.OtherAction_OtherActionManaRegen {
+			key = "consumables"
+		}
+		mana[key] += r.Gain * per5
+		mana["src:"+r.Id.String()] += r.Gain * per5
+	}
+	return scratchResult{hps: p.Hps.Avg, casts: casts, mana: mana}
+}
+
+func TestTalentCompareScratch(t *testing.T) {
+	const iters = 4000
+	const mp5Step = 40.0
+	for _, duration := range []float64{180, 300} {
+		for _, r := range scratchRotations {
+			rot := scratchRotation(t, r.body)
+			ref := scratchRun(t, scratchRequest(t, scratchTalents[0].talents, rot, duration, 0, iters))
+			plus := scratchRun(t, scratchRequest(t, scratchTalents[0].talents, rot, duration, mp5Step, iters))
+			w := (plus.hps - ref.hps) / mp5Step
+			fmt.Printf("\n=== %s, %.0f s fight | reference HPS %.1f | 1 MP5 = %.3f HPS | casts/fight:", r.name, duration, ref.hps, w)
+			for id, c := range ref.casts {
+				if c >= 0.5 {
+					fmt.Printf(" %d:%.1f", id, c)
+				}
+			}
+			fmt.Println()
+			fmt.Printf("  %-24s HPS %7.1f  (reference)                                       | mana/5s: spent %6.1f  waterShield %5.1f  manaTide %5.1f  regen %5.1f  consumables %5.1f\n",
+				scratchTalents[0].name, ref.hps, -ref.mana["spent"], ref.mana["waterShield"], ref.mana["manaTide"], ref.mana["regen"], ref.mana["consumables"])
+			if duration == 180 && strings.HasPrefix(r.body, "file:") {
+				for k, v := range ref.mana {
+					if len(k) > 4 && k[:4] == "src:" {
+						fmt.Printf("      %s %.1f\n", k, v)
+					}
+				}
+			}
+			for _, v := range scratchTalents[1:] {
+				got := scratchRun(t, scratchRequest(t, v.talents, rot, duration, 0, iters))
+				loss := ref.hps - got.hps
+				eq := 0.0
+				if w > 0 {
+					eq = loss / w
+				}
+				fmt.Printf("  %-24s HPS %7.1f  last 2 points worth %5.1f HPS (%4.2f%%) = %5.1f MP5 | mana/5s: spent %6.1f  waterShield %5.1f  manaTide %5.1f  regen %5.1f  consumables %5.1f\n",
+					v.name, got.hps, loss, 100*loss/ref.hps, eq, -got.mana["spent"], got.mana["waterShield"], got.mana["manaTide"], got.mana["regen"], got.mana["consumables"])
+			}
+		}
+	}
+}
+
+var _ = fmt.Sprintf
+
+// SCRATCH_GEAR=dir/name (no .gear.siml/.gear.json) picks the gear; Resto Phase 1 BiS otherwise.
+func scratchGear() *proto.EquipmentSpec {
+	if g := os.Getenv("SCRATCH_GEAR"); g != "" {
+		i := strings.LastIndex(g, "/")
+		return core.GetGearSet(g[:i], g[i+1:]).GearSet
+	}
+	return core.GetGearSet("../../../ui/specs/shaman/restoration/gear_sets", "phase1_bis").GearSet
+}
+
+// Where does 5/5 Tidal Mastery (Tidal Focus 3/5) overtake 5/5 Tidal Focus (Tidal Mastery 3/5) as mana grows?
+func TestCritVsFocusCrossover(t *testing.T) {
+	const iters = 2000
+	focus := "-2552000100002-5530003313013151" // TF 5/5, TM 3/5
+	crit := "-2552000100002-5330003315013151"  // TF 3/5, TM 5/5
+	for _, duration := range []float64{180, 300} {
+		for _, r := range scratchRotations {
+			rot := scratchRotation(t, r.body)
+			fmt.Printf("\n=== %s, %.0f s\n", r.name, duration)
+			for mp5 := 0.0; mp5 <= 1000; mp5 += 50 {
+				f := scratchRun(t, scratchRequest(t, focus, rot, duration, mp5, iters))
+				c := scratchRun(t, scratchRequest(t, crit, rot, duration, mp5, iters))
+				spent := -f.mana["spent"] * duration / 5
+				winner := "Tidal Focus"
+				if c.hps > f.hps {
+					winner = "CRIT (Tidal Mastery)"
+				}
+				fmt.Printf("  +%4.0f MP5 (+%5.0f mana/fight) | spent %6.0f mana/fight | HPS focus %7.1f  crit %7.1f  diff %+6.1f  -> %s\n",
+					mp5, mp5*duration/5, spent, f.hps, c.hps, c.hps-f.hps, winner)
+				if c.hps > f.hps+0.5 && mp5 > 0 {
+					// one more step to confirm, then stop
+					mp5 += 50
+					f2 := scratchRun(t, scratchRequest(t, focus, rot, duration, mp5, iters))
+					c2 := scratchRun(t, scratchRequest(t, crit, rot, duration, mp5, iters))
+					fmt.Printf("  +%4.0f MP5 (+%5.0f mana/fight) | HPS focus %7.1f  crit %7.1f  diff %+6.1f (confirm)\n", mp5, mp5*duration/5, f2.hps, c2.hps, c2.hps-f2.hps)
+					break
+				}
+			}
+		}
+	}
+}
+
+var scratchBonusMana float64
+
+// How much max mana before the 2% crit of Tidal Mastery 5/5 (vs 3/5) returns 30 mana per 5 s through Water Shield?
+func TestWaterShieldManaScaling(t *testing.T) {
+	const iters = 2000
+	tm5 := "-2552000100000-5530003315013151"
+	tm3 := "-2552000100002-5530003313013151"
+	defer func() { scratchBonusMana = 0 }()
+	for _, r := range scratchRotations {
+		rot := scratchRotation(t, r.body)
+		fmt.Printf("\n=== %s, 180 s\n", r.name)
+		for _, extra := range []float64{0, 5000, 10000, 20000, 40000, 80000} {
+			scratchBonusMana = extra
+			req5 := scratchRequest(t, tm5, rot, 180, 0, iters)
+			stats := core.ComputeStats(&proto.ComputeStatsRequest{Raid: req5.Raid, Encounter: req5.Encounter})
+			maxMana := stats.RaidStats.Parties[0].Players[0].FinalStats.Stats[proto.Stat_StatMana]
+			a := scratchRun(t, req5)
+			b := scratchRun(t, scratchRequest(t, tm3, rot, 180, 0, iters))
+			d := a.mana["waterShield"] - b.mana["waterShield"]
+			fmt.Printf("  max mana %6.0f | Water Shield mana/5s  TM5 %6.1f  TM3 %6.1f  -> 2%% crit adds %5.2f mana/5s (%.3f per 1000 max mana)\n",
+				maxMana, a.mana["waterShield"], b.mana["waterShield"], d, d/maxMana*1000)
+		}
+	}
+}
+
+var scratchBonusSpirit float64
+
+// Spirit priced in MP5: by the mana it returns and by the healing it buys.
+func TestSpiritVsMP5(t *testing.T) {
+	const iters = 4000
+	const step = 40.0
+	build := "-2552000100002-5530003313013151" // TF 5/5, TM 3/5, IHW 5/5, Improved Ghost Wolf
+	defer func() { scratchBonusSpirit = 0 }()
+	total := func(r scratchResult) float64 {
+		g := 0.0
+		for k, v := range r.mana {
+			if len(k) > 4 && k[:4] == "src:" && v > 0 {
+				g += v
+			}
+		}
+		return g
+	}
+	for _, duration := range []float64{180, 300} {
+		for _, r := range scratchRotations {
+			rot := scratchRotation(t, r.body)
+			scratchBonusSpirit = 0
+			ref := scratchRun(t, scratchRequest(t, build, rot, duration, 0, iters))
+			mp5 := scratchRun(t, scratchRequest(t, build, rot, duration, step, iters))
+			scratchBonusSpirit = step
+			spi := scratchRun(t, scratchRequest(t, build, rot, duration, 0, iters))
+			scratchBonusSpirit = 0
+			req := scratchRequest(t, build, rot, duration, 0, 1)
+			st := core.ComputeStats(&proto.ComputeStatsRequest{Raid: req.Raid, Encounter: req.Encounter})
+			fs := st.RaidStats.Parties[0].Players[0].FinalStats.Stats
+			hMP5 := (mp5.hps - ref.hps) / step
+			hSpi := (spi.hps - ref.hps) / step
+			mMP5 := (total(mp5) - total(ref)) / step
+			mSpi := (total(spi) - total(ref)) / step
+			fmt.Printf("%-30s %3.0fs | spirit %4.0f int %4.0f | per point: MP5 +%.2f mana/5s +%.3f HPS, Spirit +%.2f mana/5s +%.3f HPS | 1 Spirit = %.2f MP5 by mana, %.2f MP5 by HPS\n",
+				r.name, duration, fs[proto.Stat_StatSpirit], fs[proto.Stat_StatIntellect], mMP5, hMP5, mSpi, hSpi, mSpi/mMP5, hSpi/hMP5)
+		}
+	}
+}
+
+// HPS stat weights for a 5 minute fight on the highest-HPS rotation, the WoWSims Chain Heal preset.
+func TestStatWeights5Min(t *testing.T) {
+	build := "-2552000100002-5530003313013151" // TF 5/5, TM 3/5, IHW 5/5, Improved Ghost Wolf
+	rot := scratchRotation(t, "file:chain_heal")
+	req := scratchRequest(t, build, rot, 300, 0, 40000)
+	player := req.Raid.Parties[0].Players[0]
+	statList := []proto.Stat{proto.Stat_StatIntellect, proto.Stat_StatSpirit, proto.Stat_StatHealingPower,
+		proto.Stat_StatCritRating, proto.Stat_StatHasteRating, proto.Stat_StatMP5, proto.Stat_StatStamina}
+	pseudo := []proto.PseudoStat{proto.PseudoStat_PseudoStatSpellCritPercent}
+	res := core.StatWeights(&proto.StatWeightsRequest{
+		Player:             player,
+		Raid:               req.Raid,
+		RaidBuffs:          req.Raid.Buffs,
+		Encounter:          req.Encounter,
+		SimOptions:         &proto.SimOptions{Iterations: 40000, RandomSeed: 101},
+		StatsToWeigh:       statList,
+		PseudoStatsToWeigh: pseudo,
+		EpReferenceStat:    proto.Stat_StatHealingPower,
+		HpsReferenceStat:   proto.Stat_StatHealingPower,
+	})
+	if res.Error != nil {
+		t.Fatal(res.Error.Message)
+	}
+	h := res.Hps
+	mp5 := h.Weights.Stats[proto.Stat_StatMP5]
+	fmt.Printf("\n=== HPS stat weights, Chain Heal preset, 300 s, P1 BiS, TF 5/5 TM 3/5\n")
+	fmt.Printf("  %-22s %10s %8s %10s %10s\n", "stat", "HPS/point", "±", "EP (HP=1)", "in MP5")
+	for _, s := range statList {
+		fmt.Printf("  %-22s %10.3f %8.3f %10.3f %10.2f\n", s.String(), h.Weights.Stats[s], h.WeightsStdev.Stats[s], h.EpValues.Stats[s], h.Weights.Stats[s]/mp5)
+	}
+	for _, s := range pseudo {
+		fmt.Printf("  %-22s %10.3f %8.3f %10.3f %10.2f  (per 1%%)\n", s.String(), h.Weights.PseudoStats[s], h.WeightsStdev.PseudoStats[s], h.EpValues.PseudoStats[s], h.Weights.PseudoStats[s]/mp5)
+	}
+}
+
+// At what fight length do the mana stats overtake Healing Power? Chain Heal preset, P1 BiS, final build.
+func TestStatWeightsByDuration(t *testing.T) {
+	build := "-2552000100002-5530003313013151"
+	rot := scratchRotation(t, "file:chain_heal")
+	statList := []proto.Stat{proto.Stat_StatIntellect, proto.Stat_StatSpirit, proto.Stat_StatHealingPower,
+		proto.Stat_StatCritRating, proto.Stat_StatMP5}
+	fmt.Printf("\n  %5s | %7s | EP (Healing Power = 1): %6s %6s %6s %6s | spent before OOM?\n", "fight", "HPS", "MP5", "Spirit", "Int", "Crit")
+	for _, d := range []float64{30, 45, 60, 75, 90, 105, 120, 150, 180, 240, 300, 420} {
+		req := scratchRequest(t, build, rot, d, 0, 20000)
+		res := core.StatWeights(&proto.StatWeightsRequest{
+			Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+			SimOptions:   &proto.SimOptions{Iterations: 20000, RandomSeed: 101},
+			StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+		})
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		base := scratchRun(t, scratchRequest(t, build, rot, d, 0, 2000))
+		ep := res.Hps.EpValues.Stats
+		fmt.Printf("  %4.0fs | %7.1f |                         %6.2f %6.2f %6.2f %6.2f | mana spent %6.0f\n",
+			d, base.hps, ep[proto.Stat_StatMP5], ep[proto.Stat_StatSpirit], ep[proto.Stat_StatIntellect], ep[proto.Stat_StatCritRating], -base.mana["spent"]*d/5)
+	}
+}
+
+// How many Spirit equal 1% crit as max mana grows? Both priced in MP5 by HPS stat weights.
+func TestSpiritPerCritByMana(t *testing.T) {
+	build := "-2552000100002-5530003313013151"
+	rot := scratchRotation(t, "file:chain_heal")
+	defer func() { scratchBonusMana = 0 }()
+	for _, d := range []float64{180, 300} {
+		fmt.Printf("\n=== Chain Heal preset, %.0f s\n  %8s | %8s %8s %8s | %s\n", d, "max mana", "MP5 HPS", "1% crit", "Spirit", "Spirit per 1% crit")
+		for _, extra := range []float64{0, 1000, 2500, 5000, 10000, 20000, 40000} {
+			scratchBonusMana = extra
+			req := scratchRequest(t, build, rot, d, 0, 20000)
+			st := core.ComputeStats(&proto.ComputeStatsRequest{Raid: req.Raid, Encounter: req.Encounter})
+			maxMana := st.RaidStats.Parties[0].Players[0].FinalStats.Stats[proto.Stat_StatMana]
+			res := core.StatWeights(&proto.StatWeightsRequest{
+				Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+				SimOptions:         &proto.SimOptions{Iterations: 20000, RandomSeed: 101},
+				StatsToWeigh:       []proto.Stat{proto.Stat_StatSpirit, proto.Stat_StatMP5, proto.Stat_StatHealingPower},
+				PseudoStatsToWeigh: []proto.PseudoStat{proto.PseudoStat_PseudoStatSpellCritPercent},
+				EpReferenceStat:    proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+			})
+			if res.Error != nil {
+				t.Fatal(res.Error.Message)
+			}
+			w := res.Hps.Weights
+			mp5 := w.Stats[proto.Stat_StatMP5]
+			spi := w.Stats[proto.Stat_StatSpirit]
+			crit := w.PseudoStats[proto.PseudoStat_PseudoStatSpellCritPercent]
+			fmt.Printf("  %8.0f | %8.3f %8.2f %8.2f | %6.1f   (1%% crit = %.2f MP5, 1 Spirit = %.2f MP5)\n",
+				maxMana, mp5, crit, spi, crit/spi, crit/mp5, spi/mp5)
+		}
+	}
+}
+
+func castOn(id int) string {
+	return fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":%d},"target":{"type":"Player","index":1}}}}`, id)
+}
+
+func castOnIf(id int, manaAbove string) string {
+	return fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":%d},"target":{"type":"Player","index":1}},"condition":{"cmp":{"op":"OpGt","lhs":{"currentManaPercent":{}},"rhs":{"const":{"val":"%s"}}}}}}`, id, manaAbove)
+}
+
+// Which spell or rank heals the most over the whole fight?
+func TestMostEfficientRotation(t *testing.T) {
+	build := "-2552000100002-5530003313013151"
+	const rt3, rt1 = 1239243, 408521
+	type cand struct{ name, body string }
+	spam := func(name string, riptide int, spells ...string) cand {
+		b := manaHeader
+		if riptide != 0 {
+			b += castOn(riptide) + ","
+		}
+		for i, s := range spells {
+			if i > 0 {
+				b += ","
+			}
+			b += s
+		}
+		return cand{name, b}
+	}
+	cands := []cand{
+		{"WoWSims preset: CH R2 + RT R3/R2", "file:chain_heal"},
+		{"WoWSims preset: CH R2 + RT R1", "file:mana_first"},
+		spam("CH R3 + RT R3", rt3, castOn(10623)),
+		spam("CH R2 + RT R3", rt3, castOn(10622)),
+		spam("CH R1 + RT R3", rt3, castOn(1064)),
+		spam("CH R1 + RT R1", rt1, castOn(1064)),
+		spam("CH R3>60% R2>30% else R1 + RT R3", rt3, castOnIf(10623, "60%"), castOnIf(10622, "30%"), castOn(1064)),
+		spam("HW R10 + RT R3", rt3, castOn(25357)),
+		spam("HW R8 + RT R3", rt3, castOn(10395)),
+		spam("HW R7 + RT R3", rt3, castOn(8005)),
+		spam("HW R6 + RT R3", rt3, castOn(959)),
+		spam("HW R5 + RT R3", rt3, castOn(939)),
+		spam("HW R4 + RT R3", rt3, castOn(913)),
+		spam("HW R4 (no Riptide)", 0, castOn(913)),
+		spam("LHW R6 + RT R3", rt3, castOn(10468)),
+		spam("LHW R4 + RT R3", rt3, castOn(10466)),
+	}
+	durations := []float64{180, 300, 420, 600}
+	fmt.Printf("\n  %-36s", "rotation (total healing, thousands)")
+	for _, d := range durations {
+		fmt.Printf(" | %4.0fs HPS   total", d)
+	}
+	fmt.Printf(" | heal/mana @300s\n")
+	for _, c := range cands {
+		rot := scratchRotation(t, c.body)
+		fmt.Printf("  %-36s", c.name)
+		var hpm float64
+		for _, d := range durations {
+			r := scratchRun(t, scratchRequest(t, build, rot, d, 0, 3000))
+			fmt.Printf(" | %8.1f %6.0fk", r.hps, r.hps*d/1000)
+			if d == 300 {
+				hpm = r.hps / -r.mana["spent"] * 5 / 1 // healing per 5 s / mana per 5 s
+			}
+		}
+		fmt.Printf(" | %5.2f\n", hpm)
+	}
+}
+
+// Pure HPS: 2% crit (TM 5/5, IHW 3/5) against 0.2 s faster Healing Wave (IHW 5/5, TM 3/5), Tidal Focus 5/5 in both.
+func TestCritVsCastTime(t *testing.T) {
+	crit := "-2552000100002-3530003315013151"
+	fast := "-2552000100002-5530003313013151"
+	for _, r := range scratchRotations {
+		rot := scratchRotation(t, r.body)
+		fmt.Printf("\n=== %s\n", r.name)
+		for _, d := range []float64{60, 90, 120, 150, 180, 240, 300} {
+			c := scratchRun(t, scratchRequest(t, crit, rot, d, 0, 6000))
+			f := scratchRun(t, scratchRequest(t, fast, rot, d, 0, 6000))
+			w := "2% crit"
+			if f.hps > c.hps {
+				w = "-0.2s cast"
+			}
+			fmt.Printf("  %4.0fs | 2%% crit %7.1f | -0.2s cast %7.1f | diff %+6.1f HPS (%+5.2f%%) -> %s\n", d, c.hps, f.hps, c.hps-f.hps, 100*(c.hps-f.hps)/f.hps, w)
+		}
+	}
+}
+
+// HPS stat weights (EP, Healing Power = 1) by fight length for every rotation, on the final build.
+func TestStatWeightsByDurationAllRotations(t *testing.T) {
+	build := "-2552000100002-3530003315013151" // IHW 3/5, TF 5/5, TM 5/5, Improved Ghost Wolf
+	statList := []proto.Stat{proto.Stat_StatMP5, proto.Stat_StatSpirit, proto.Stat_StatIntellect,
+		proto.Stat_StatHealingPower, proto.Stat_StatCritRating, proto.Stat_StatHasteRating}
+	for _, r := range scratchRotations {
+		rot := scratchRotation(t, r.body)
+		fmt.Printf("\n=== %s\n  %5s | %7s | %6s %6s %6s %6s %6s %6s | priority\n", r.name, "fight", "HPS", "MP5", "Spirit", "Int", "HealP", "Crit", "Haste")
+		for _, d := range []float64{60, 120, 180, 240, 300, 420} {
+			req := scratchRequest(t, build, rot, d, 0, 20000)
+			res := core.StatWeights(&proto.StatWeightsRequest{
+				Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+				SimOptions:   &proto.SimOptions{Iterations: 20000, RandomSeed: 101},
+				StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+			})
+			if res.Error != nil {
+				t.Fatal(res.Error.Message)
+			}
+			ep := res.Hps.EpValues.Stats
+			base := scratchRun(t, scratchRequest(t, build, rot, d, 0, 2000))
+			names := map[proto.Stat]string{proto.Stat_StatMP5: "MP5", proto.Stat_StatSpirit: "Spirit", proto.Stat_StatIntellect: "Int",
+				proto.Stat_StatHealingPower: "HealP", proto.Stat_StatCritRating: "Crit", proto.Stat_StatHasteRating: "Haste"}
+			order := append([]proto.Stat(nil), statList...)
+			sort.SliceStable(order, func(i, j int) bool { return ep[order[i]] > ep[order[j]] })
+			prio := ""
+			for i, s := range order {
+				if i > 0 {
+					prio += " > "
+				}
+				prio += names[s]
+			}
+			fmt.Printf("  %4.0fs | %7.1f | %6.2f %6.2f %6.2f %6.2f %6.2f %6.2f | %s\n", d, base.hps,
+				ep[proto.Stat_StatMP5], ep[proto.Stat_StatSpirit], ep[proto.Stat_StatIntellect], ep[proto.Stat_StatHealingPower],
+				ep[proto.Stat_StatCritRating], ep[proto.Stat_StatHasteRating], prio)
+		}
+	}
+}
+
+
+// Prints each rotation's final priority list, one action per line.
+func TestPrintRotations(t *testing.T) {
+	for _, r := range scratchRotations {
+		rot := scratchRotation(t, r.body)
+		fmt.Printf("\n=== %s\n", r.name)
+		for i, item := range rot.PriorityList {
+			b, _ := protojson.Marshal(item)
+			fmt.Printf("  %d. %s\n", i+1, b)
+		}
+	}
+}
+
+// For each fight length: the rotation with the most HPS, and its stat weights.
+func TestStatWeightsBestRotation(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	cands := append([]struct{ name, body string }{
+		{"CH R3 (preset base)", "file:chain_heal|" + castOn(10623)},
+		{"CH R3 >50% mana else R2 (preset base)", "file:chain_heal|" + castOnIf(10623, "50%") + "," + castOn(10622)},
+		{"CH R3 >70% mana else R2 (preset base)", "file:chain_heal|" + castOnIf(10623, "70%") + "," + castOn(10622)},
+	}, scratchRotations...)
+	statList := []proto.Stat{proto.Stat_StatMP5, proto.Stat_StatSpirit, proto.Stat_StatIntellect,
+		proto.Stat_StatHealingPower, proto.Stat_StatCritRating, proto.Stat_StatHasteRating}
+	names := map[proto.Stat]string{proto.Stat_StatMP5: "MP5", proto.Stat_StatSpirit: "Spirit", proto.Stat_StatIntellect: "Int",
+		proto.Stat_StatHealingPower: "HealP", proto.Stat_StatCritRating: "Crit", proto.Stat_StatHasteRating: "Haste"}
+	for _, d := range []float64{30, 60, 90, 120, 180, 240, 300, 420} {
+		fmt.Printf("\n=== %.0f s fight: HPS by rotation\n", d)
+		best, bestHPS := -1, 0.0
+		for i, c := range cands {
+			r := scratchRun(t, scratchRequest(t, build, scratchRotation(t, c.body), d, 0, 4000))
+			fmt.Printf("    %-40s %7.1f\n", c.name, r.hps)
+			if r.hps > bestHPS {
+				best, bestHPS = i, r.hps
+			}
+		}
+		req := scratchRequest(t, build, scratchRotation(t, cands[best].body), d, 0, 20000)
+		res := core.StatWeights(&proto.StatWeightsRequest{
+			Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+			SimOptions:   &proto.SimOptions{Iterations: 20000, RandomSeed: 101},
+			StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+		})
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		ep := res.Hps.EpValues.Stats
+		order := append([]proto.Stat(nil), statList...)
+		sort.SliceStable(order, func(i, j int) bool { return ep[order[i]] > ep[order[j]] })
+		prio := ""
+		for i, s := range order {
+			if i > 0 {
+				prio += " > "
+			}
+			prio += names[s]
+		}
+		fmt.Printf("  BEST %.0fs: %s (%.1f HPS) | EP MP5 %.2f Spirit %.2f Int %.2f HealP 1 Crit %.2f Haste %.2f | %s\n", d, cands[best].name, bestHPS,
+			ep[proto.Stat_StatMP5], ep[proto.Stat_StatSpirit], ep[proto.Stat_StatIntellect], ep[proto.Stat_StatCritRating], ep[proto.Stat_StatHasteRating], prio)
+	}
+}
+
+// Riptide rank choice under the Chain Heal fillers: the preset's R3/R2 alternation against one rank only.
+func TestRiptideRanks(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	alt := `{"action":{"resetSequence":{"sequenceName":"ranks"},"condition":{"sequenceIsComplete":{"sequenceName":"ranks"}}}},
+{"action":{"sequence":{"name":"ranks","actions":[` + `{"castFriendlySpell":{"spellId":{"spellId":1239243},"target":{"type":"Player","index":1}}},{"castFriendlySpell":{"spellId":{"spellId":1239242},"target":{"type":"Player","index":1}}}]}}}`
+	riptides := []struct{ name, body string }{
+		{"RT R3/R2 alternating (preset)", alt},
+		{"RT R3 only", castOn(1239243)},
+		{"RT R2 only", castOn(1239242)},
+		{"RT R1 only", castOn(408521)},
+	}
+	fillers := []struct{ name, body string }{
+		{"CH R2", castOn(10622)},
+		{"CH R3>70% else R2", castOnIf(10623, "70%") + "," + castOn(10622)},
+		{"CH R3", castOn(10623)},
+	}
+	durations := []float64{60, 120, 180, 300, 420}
+	for _, f := range fillers {
+		fmt.Printf("\n=== filler %s\n  %-32s", f.name, "")
+		for _, d := range durations {
+			fmt.Printf(" %7.0fs", d)
+		}
+		fmt.Println()
+		for _, r := range riptides {
+			rot := scratchRotation(t, manaHeader+r.body+","+f.body)
+			fmt.Printf("  %-32s", r.name)
+			for _, d := range durations {
+				fmt.Printf(" %8.1f", scratchRun(t, scratchRequest(t, build, rot, d, 0, 4000)).hps)
+			}
+			fmt.Println()
+		}
+	}
+}

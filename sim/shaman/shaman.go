@@ -217,10 +217,22 @@ const (
 
 func (shaman *Shaman) healConfig(row *spelldata.Spell) core.SpellConfig {
 	config := spelldata.SpellConfig(&shaman.Unit, row, spelldata.Magic(core.ProcMaskSpellHealing))
+	config.BonusCoefficient *= rankDecay(row)
 	config.ExtraCastCondition = func(_ *core.Simulation, target *core.Unit) bool {
 		return target != nil && target.Type != core.EnemyUnit
 	}
 	return config
+}
+
+// Forever's downranking rule as the community measured it (Blizzard states the effect, not the numbers):
+// a rank keeps its whole share of spell power for 17 levels past the level it is taught at, then loses
+// 5% of it each level, none left at 37. The base amount is untouched.
+// https://foreverchanges.pro/downranking, https://www.stillsixty.com/guides/downranking
+//
+// TODO: Unverified by Blizzard at 60; one source reads a 10% floor instead of 0.
+func rankDecay(row *spelldata.Spell) float64 {
+	past := float64(core.CharacterLevel) - 17 - float64(row.SpellLevel)
+	return max(0, min(1, 1-past*0.05))
 }
 
 func (shaman *Shaman) directHealSpellConfig(row *spelldata.Spell) core.SpellConfig {
