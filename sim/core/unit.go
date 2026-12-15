@@ -79,7 +79,9 @@ type Unit struct {
 	StartDistanceFromTarget float64
 	DistanceFromTarget      float64
 	// Where a fight that places units stands this one on the floor, Chain Heal's jumps reading it.
-	Position          Position
+	Position Position
+	// Called after a spell's heal lands on this unit, overheal or not: a fight's procs that answer a heal hook in here.
+	OnHealed          []func(sim *Simulation)
 	Moving            bool
 	movementCallbacks []MovementCallback
 	moveAura          *Aura

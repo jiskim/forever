@@ -127,3 +127,73 @@ func TestChainHealNeverBouncesBackToPrimary(t *testing.T) {
 		t.Errorf("expected the primary once and 3 heals in all; got primary %d, total %d", hits(targets[0])-before[0], total)
 	}
 }
+
+// A hand-made log: hits and others' heals land, the replaced healer's heals drop, and Prayer of Mending procs on
+// a hit, jumps to the most injured in range, procs on a heal there, and waits on a player only the dropped heal reached.
+func TestHealingLogReplay(t *testing.T) {
+	const mending, otherHeal, replacedHeal = 1313381, 2061, 25357
+	tl := &proto.HealingTimeline{
+		Duration:       10,
+		ReplacedPlayer: 1,
+		Players: []*proto.HealingTimeline_Player{
+			{Id: 1, MaxHealth: 1000}, {Id: 2, MaxHealth: 1000}, {Id: 3, MaxHealth: 1000}, {Id: 4, MaxHealth: 1000},
+		},
+		Positions: []*proto.HealingTimeline_Spot{
+			{Player: 1}, {Player: 2}, {Player: 3, X: 5}, {Player: 4, Y: 5},
+		},
+		Hits: []*proto.HealingTimeline_Hit{
+			{T: 1, Player: 3, Amount: 500, Ability: 1},
+			{T: 1, Player: 4, Amount: 100, Ability: 1},
+			{T: 3, Player: 2, Amount: 100, Ability: 1}, // Sets off the Prayer of Mending cast on player 2.
+		},
+		Heals: []*proto.HealingTimeline_Heal{
+			{T: 4, Source: 9, Target: 3, Amount: 100, Ability: otherHeal},                        // Lands, and sets off the jumped charge.
+			{T: 5, Source: 1, Target: 4, Amount: 300, Ability: replacedHeal},                     // The sim's to replace: dropped.
+			{T: 9, Source: 9, Target: 2, Overheal: 200, Ability: mending, PrayerOfMending: true}, // Only sizes the procs.
+		},
+		PrayerOfMendingCasts: []*proto.HealingTimeline_Cast{{T: 2, Source: 9, Target: 2}},
+	}
+	player := core.WithSpec(&proto.Player{
+		Class: proto.Class_ClassShaman, Race: proto.Race_RaceDwarf,
+		Equipment: &proto.EquipmentSpec{}, TalentsString: "--5533523315513151",
+		Rotation: &proto.APLRotation{},
+	}, &proto.Player_RestorationShaman{RestorationShaman: &proto.RestorationShaman{
+		Options: &proto.RestorationShaman_Options{ClassOptions: &proto.ShamanOptions{}},
+	}})
+	raid := core.SinglePlayerRaidProto(player, &proto.PartyBuffs{}, &proto.RaidBuffs{}, &proto.Debuffs{})
+	raid.TargetDummies = 3
+	target := googleProto.Clone(core.GetPresetTargetWithPath("Default/Healing: Log Replay").Config).(*proto.Target)
+	target.HealingTimeline = tl
+	res := core.RunRaidSim(&proto.RaidSimRequest{
+		Raid:       raid,
+		Encounter:  &proto.Encounter{Duration: 10, Targets: []*proto.Target{target}},
+		SimOptions: &proto.SimOptions{Iterations: 1, RandomSeed: 3},
+	})
+	if res.Error != nil {
+		t.Fatal(res.Error.Message)
+	}
+	// Dummies take the logged players in id order past the replaced one: 2, 3 and 4.
+	gained := map[string]map[int32]float64{}
+	events := map[string]map[int32]int32{}
+	for _, p := range res.RaidMetrics.Parties[0].Players {
+		gained[p.Name], events[p.Name] = map[int32]float64{}, map[int32]int32{}
+		for _, r := range p.Resources {
+			if r.Type == proto.ResourceType_ResourceTypeHealth {
+				gained[p.Name][r.Id.GetSpellId()] += r.ActualGain
+				events[p.Name][r.Id.GetSpellId()] += r.Events
+			}
+		}
+	}
+	check := func(who string, ability int32, wantEvents int32, wantGain float64) {
+		t.Helper()
+		if events[who][ability] != wantEvents || gained[who][ability] != wantGain {
+			t.Errorf("%s, ability %d: %d events restoring %g; expected %d restoring %g",
+				who, ability, events[who][ability], gained[who][ability], wantEvents, wantGain)
+		}
+	}
+	check("Target Dummy 1", mending, 1, 100)   // Hit to 900, the proc tops it off.
+	check("Target Dummy 2", otherHeal, 1, 100) // 500 -> 600.
+	check("Target Dummy 2", mending, 1, 200)   // The jump came here, the most injured; 600 -> 800.
+	check("Target Dummy 3", replacedHeal, 0, 0)
+	check("Target Dummy 3", mending, 0, 0) // Holds the last jump: only the dropped heal touched it.
+}

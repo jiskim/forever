@@ -969,6 +969,9 @@ func (spell *Spell) dealHealingInternal(sim *Simulation, isPeriodic bool, result
 	spell.recordHit(result.Target, kind, result.Damage)
 	if result.Target.HasHealthBar() {
 		result.Target.GainHealth(sim, result.Damage, spell.HealthMetrics(result.Target))
+		for _, onHealed := range result.Target.OnHealed {
+			onHealed(sim)
+		}
 	}
 
 	if sim.Log != nil && !spell.Flags.Matches(SpellFlagNoLogs) {

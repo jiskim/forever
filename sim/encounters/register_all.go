@@ -10,6 +10,7 @@ func init() {
 	AddDefaultPresetEncounter()
 	addMovementAI()
 	addHealingRandomAI()
+	addHealingReplayAI()
 	addDynamicAddsAI()
 	addCustomBossAI()
 	addOnyxia()

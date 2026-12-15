@@ -666,6 +666,58 @@ message Target {
         // The content's creature melee damage mod (ExpectedStatMod.CreatureAutoAttackDPSMod) that min_base_damage and
         // the attack power already include. 0 means the swing takes the attack power share of a target with no stated mod.
         double creature_melee_damage_mod = 22;
+
+        // A logged fight the Healing: Log Replay target plays back.
+        HealingTimeline healing_timeline = 24;
+}
+
+// One fight from a combat log, as tools/wcl_timeline exports it: the raid, the hits it took, the heals it got and
+// where everyone stood, times in seconds from the pull and positions in yards.
+message HealingTimeline {
+	message Player {
+		int32 id = 1;
+		string name = 2;
+		string class = 3;
+		double max_health = 4;
+	}
+	message Hit {
+		double t = 1;
+		int32 player = 2;
+		double amount = 3; // Health lost.
+		double absorbed = 4; // Taken by a shield instead, so never health to heal.
+		int32 ability = 5;
+	}
+	message Heal {
+		double t = 1;
+		int32 source = 2;
+		int32 target = 3;
+		double amount = 4; // Health restored in the log.
+		double overheal = 5;
+		int32 ability = 6;
+		bool tick = 7;
+		bool prayer_of_mending = 8; // A Prayer of Mending proc, which the replay simulates instead.
+	}
+	message Spot {
+		double t = 1;
+		int32 player = 2;
+		double x = 3;
+		double y = 4;
+	}
+	message Cast {
+		double t = 1;
+		int32 source = 2;
+		int32 target = 3;
+	}
+	string report = 1;
+	int32 fight = 2;
+	string name = 3;
+	double duration = 4;
+	repeated Player players = 5;
+	repeated Hit hits = 6;
+	repeated Heal heals = 7;
+	repeated Spot positions = 8;
+	repeated Cast prayer_of_mending_casts = 9;
+	int32 replaced_player = 10; // The healer the sim plays: their heals are left out and the sim's own take their place.
 }
 
 message Encounter {
