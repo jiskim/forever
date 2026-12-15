@@ -45,6 +45,17 @@ type Hit struct {
 	Ability  int     `json:"ability"`
 }
 
+// A heal someone in the raid cast, replayed in full so it overheals in the sim wherever it finds less to heal.
+type Heal struct {
+	T        float64 `json:"t"`
+	Source   int     `json:"source"`
+	Target   int     `json:"target"`
+	Amount   float64 `json:"amount"`   // Health it restored in the log.
+	Overheal float64 `json:"overheal"` // What it would have restored past full health.
+	Ability  int     `json:"ability"`
+	Tick     bool    `json:"tick,omitempty"`
+}
+
 type Spot struct {
 	T      float64 `json:"t"`
 	Player int     `json:"player"`
@@ -58,6 +69,7 @@ type Timeline struct {
 	Duration  float64  `json:"duration"` // Seconds.
 	Players   []Player `json:"players"`
 	Hits      []Hit    `json:"hits"`
+	Heals     []Heal   `json:"heals"`
 	Positions []Spot   `json:"positions"`
 }
 
@@ -84,8 +96,8 @@ func main() {
 	} else if err := os.WriteFile(*out, data, 0o644); err != nil {
 		fail(err.Error())
 	}
-	fmt.Fprintf(os.Stderr, "%s fight %d %q: %.0f s, %d players, %d hits, %d positions (via %s)\n",
-		code, *fight, tl.Name, tl.Duration, len(tl.Players), len(tl.Hits), len(tl.Positions), api)
+	fmt.Fprintf(os.Stderr, "%s fight %d %q: %.0f s, %d players, %d hits, %d heals, %d positions (via %s)\n",
+		code, *fight, tl.Name, tl.Duration, len(tl.Players), len(tl.Hits), len(tl.Heals), len(tl.Positions), api)
 }
 
 func fail(msg string) {
@@ -212,6 +224,8 @@ type event struct {
 	AbilityGameID int      `json:"abilityGameID"`
 	Amount        float64  `json:"amount"`
 	Absorbed      float64  `json:"absorbed"`
+	Overheal      float64  `json:"overheal"`
+	Tick          bool     `json:"tick"`
 	ResourceActor int      `json:"resourceActor"` // Whose health and spot the event carries: 1 the source, 2 the target.
 	MaxHitPoints  float64  `json:"maxHitPoints"`
 	X             *float64 `json:"x"`
@@ -278,6 +292,11 @@ func export(api, token, code string, fightID int) Timeline {
 				seen[e.TargetID] = true
 				tl.Hits = append(tl.Hits, Hit{T: at(e), Player: e.TargetID, Amount: e.Amount, Absorbed: e.Absorbed, Ability: e.AbilityGameID})
 			}
+			// Heals on players only; shields' absorbs are left out, the hits already carry them.
+			if dataType == "Healing" && e.Type == "heal" && players[e.TargetID] != nil {
+				seen[e.TargetID] = true
+				tl.Heals = append(tl.Heals, Heal{T: at(e), Source: e.SourceID, Target: e.TargetID, Amount: e.Amount, Overheal: e.Overheal, Ability: e.AbilityGameID, Tick: e.Tick})
+			}
 		}
 	}
 	for id, p := range players {
@@ -287,6 +306,7 @@ func export(api, token, code string, fightID int) Timeline {
 	}
 	sort.Slice(tl.Players, func(i, j int) bool { return tl.Players[i].ID < tl.Players[j].ID })
 	sort.SliceStable(tl.Hits, func(i, j int) bool { return tl.Hits[i].T < tl.Hits[j].T })
+	sort.SliceStable(tl.Heals, func(i, j int) bool { return tl.Heals[i].T < tl.Heals[j].T })
 	sort.SliceStable(tl.Positions, func(i, j int) bool { return tl.Positions[i].T < tl.Positions[j].T })
 	return tl
 }
