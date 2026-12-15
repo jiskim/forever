@@ -20,6 +20,7 @@ import (
 
 	"github.com/wowsims/forever/sim/core"
 	"github.com/wowsims/forever/sim/core/proto"
+	"github.com/wowsims/forever/sim/core/simsignals"
 	_ "github.com/wowsims/forever/sim/encounters"
 )
 
@@ -661,6 +662,9 @@ func mostInjured(t *testing.T, rot *proto.APLRotation) *proto.APLRotation {
 type healingFightResult struct {
 	hps, raw, chTargets float64
 	chShare             float64 // Chain Heals among the filler heals cast.
+	chPerMin            float64
+	regen5, shield5     float64 // Spirit regen and Water Shield mana per 5 s.
+	shieldPerMin        float64 // Water Shield casts.
 }
 
 func healingFightRun(t *testing.T, req *proto.RaidSimRequest) healingFightResult {
@@ -687,6 +691,24 @@ func healingFightRun(t *testing.T, req *proto.RaidSimRequest) healingFightResult
 	r := healingFightResult{hps: p.Hps.Avg, raw: raw / n / req.Encounter.Duration}
 	if chCasts > 0 {
 		r.chTargets = chHits / chCasts
+	}
+	r.chPerMin = chCasts / n / req.Encounter.Duration * 60
+	per5 := 5 / n / req.Encounter.Duration
+	for _, res := range p.Resources {
+		switch {
+		case res.Type != proto.ResourceType_ResourceTypeMana:
+		case res.Id.GetOtherId() == proto.OtherAction_OtherActionManaRegen:
+			r.regen5 += res.ActualGain * per5
+		case res.Id.GetSpellId() == 408511:
+			r.shield5 += res.ActualGain * per5
+		}
+	}
+	for _, a := range p.Actions {
+		if a.Id.GetSpellId() == 408510 {
+			for _, tg := range a.Targets {
+				r.shieldPerMin += float64(tg.Casts) / n / req.Encounter.Duration * 60
+			}
+		}
 	}
 	if chCasts+singleCasts > 0 {
 		r.chShare = chCasts / (chCasts + singleCasts)
@@ -1000,6 +1022,166 @@ func TestBestHeal(t *testing.T) {
 		for _, r := range rots {
 			res := healingFightRun(t, fight.req(r.rot))
 			fmt.Printf("  %-38s %8.1f %8.1f%% %8.2f %7.0f%%\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chTargets, 100*res.chShare)
+		}
+	}
+}
+
+// Chain Heal R2 on the most injured only when it would land at least threshold effective healing; else wait.
+func waitFiller(threshold float64) string {
+	return fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":10622},"target":{"type":"MostInjuredFriendlyTarget"}},"condition":{"cmp":{"op":"OpGe","lhs":%s,"rhs":{"const":{"val":"%g"}}}}}}`,
+		`{"spellEffectiveHeal":{"spellId":{"spellId":10622},"targetUnit":{"type":"MostInjuredFriendlyTarget"}}}`, threshold)
+}
+
+// Waiting for enough to heal, against casting nonstop, across fight lengths and damage.
+func TestWaitForDamage(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	type rotation struct {
+		name string
+		rot  *proto.APLRotation
+	}
+	rots := []rotation{{"CH R2 nonstop (preset)", mostInjured(t, scratchRotation(t, "file:chain_heal"))}}
+	for _, threshold := range []float64{400, 800, 1200, 1600} {
+		rots = append(rots, rotation{fmt.Sprintf("CH R2 only if it lands >= %.0f", threshold),
+			mostInjured(t, scratchRotation(t, "file:chain_heal|"+waitFiller(threshold)))})
+	}
+	type fight struct {
+		name string
+		req  func(*proto.APLRotation) *proto.RaidSimRequest
+	}
+	spread := func(dps, d float64) fight {
+		return fight{fmt.Sprintf("spread fight, raid DPS %.0f, %.0f s", dps, d), func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, d, 0, 1000), map[string]float64{"Raid DPS": dps})
+		}}
+	}
+	fights := []fight{
+		{"log replay (Chillhowl, 176 s)", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return replayFight(t, scratchRequest(t, build, rot, 0, 0, 1000), nil)
+		}},
+		spread(600, 300), spread(900, 300), spread(900, 600), spread(1500, 300),
+	}
+	for _, f := range fights {
+		fmt.Printf("\n=== %s\n  %-34s %8s %9s %9s\n", f.name, "rotation", "eff HPS", "overheal", "CH/min")
+		for _, r := range rots {
+			res := healingFightRun(t, f.req(r.rot))
+			fmt.Printf("  %-34s %8.1f %8.1f%% %9.1f\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chPerMin)
+		}
+	}
+}
+
+const shieldRefresh = `{"action":{"castSpell":{"spellId":{"spellId":408510}},"condition":{"cmp":{"op":"OpLt","lhs":{"auraNumStacks":{"auraId":{"spellId":408510}}},"rhs":{"const":{"val":"3"}}}}}}`
+
+// Chain Heal R2 on the most injured if it lands >= high, or >= low while the five-second rule has more than 2 s
+// left (casting then costs little regen); else let regen resume. Water Shield refreshed in the downtime.
+func fsrFiller(high, low float64) string {
+	eff := `{"spellEffectiveHeal":{"spellId":{"spellId":10622},"targetUnit":{"type":"MostInjuredFriendlyTarget"}}}`
+	ch := `{"action":{"castFriendlySpell":{"spellId":{"spellId":10622},"target":{"type":"MostInjuredFriendlyTarget"}},"condition":%s}}`
+	big := fmt.Sprintf(`{"cmp":{"op":"OpGe","lhs":%s,"rhs":{"const":{"val":"%g"}}}}`, eff, high)
+	small := fmt.Sprintf(`{"and":{"vals":[{"cmp":{"op":"OpGe","lhs":%s,"rhs":{"const":{"val":"%g"}}}},{"cmp":{"op":"OpGt","lhs":{"fiveSecondRuleRemaining":{}},"rhs":{"const":{"val":"2s"}}}}]}}`, eff, low)
+	return fmt.Sprintf(ch, big) + "," + fmt.Sprintf(ch, small) + "," + shieldRefresh
+}
+
+// Waiting with Water Shield refreshed in the downtime and the five-second rule let run out, against nonstop casting.
+func TestDowntimeAndFiveSecondRule(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"nonstop (preset)", mostInjured(t, scratchRotation(t, "file:chain_heal"))},
+		{"wait >=800", mostInjured(t, scratchRotation(t, "file:chain_heal|"+waitFiller(800)))},
+		{"wait >=800 + shield refresh", mostInjured(t, scratchRotation(t, "file:chain_heal|"+waitFiller(800)+","+shieldRefresh))},
+		{"5s rule: >=1200, >=400 in it", mostInjured(t, scratchRotation(t, "file:chain_heal|"+fsrFiller(1200, 400)))},
+		{"5s rule: >=1600, >=600 in it", mostInjured(t, scratchRotation(t, "file:chain_heal|"+fsrFiller(1600, 600)))},
+		{"5s rule: >=2000, >=800 in it", mostInjured(t, scratchRotation(t, "file:chain_heal|"+fsrFiller(2000, 800)))},
+	}
+	type fight struct {
+		name string
+		req  func(*proto.APLRotation) *proto.RaidSimRequest
+	}
+	spread := func(dps, d float64) fight {
+		return fight{fmt.Sprintf("spread fight, raid DPS %.0f, %.0f s", dps, d), func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, d, 0, 1000), map[string]float64{"Raid DPS": dps})
+		}}
+	}
+	fights := []fight{
+		{"log replay (Chillhowl, 176 s)", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return replayFight(t, scratchRequest(t, build, rot, 0, 0, 1000), nil)
+		}},
+		spread(600, 300), spread(900, 300), spread(900, 600), spread(1500, 300),
+	}
+	for _, f := range fights {
+		fmt.Printf("\n=== %s\n  %-30s %8s %9s %7s %8s %8s %8s\n", f.name, "rotation", "eff HPS", "overheal", "CH/min", "regen/5", "shield/5", "WS/min")
+		for _, r := range rots {
+			res := healingFightRun(t, f.req(r.rot))
+			fmt.Printf("  %-30s %8.1f %8.1f%% %7.1f %8.1f %8.1f %8.2f\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chPerMin, res.regen5, res.shield5, res.shieldPerMin)
+		}
+	}
+}
+
+// The regen at stake: mana per 5 s inside and outside the five-second rule, with the fight's buffs.
+func TestRegenRates(t *testing.T) {
+	req := scratchRequest(t, "-2552000100002-3530003315013151", mostInjured(t, scratchRotation(t, "file:chain_heal")), 60, 0, 1)
+	sim := core.NewSim(req, simsignals.CreateSignals())
+	sim.Reset()
+	u := &sim.Raid.Parties[0].Players[0].GetCharacter().Unit
+	fmt.Printf("mana per 5 s: while casting %.1f, not casting %.1f (gap %.1f); max mana %.0f\n",
+		5*u.ManaRegenPerSecondWhileCasting(), 5*u.ManaRegenPerSecondWhileNotCasting(), 5*(u.ManaRegenPerSecondWhileNotCasting()-u.ManaRegenPerSecondWhileCasting()), u.MaxMana())
+}
+
+// The five-second-rule filler with Riptide held too, outside the rule and unless a big Chain Heal is due.
+func TestFiveSecondRuleRiptide(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	eff := `{"spellEffectiveHeal":{"spellId":{"spellId":10622},"targetUnit":{"type":"MostInjuredFriendlyTarget"}}}`
+	gate := func(high float64) string {
+		return fmt.Sprintf(`{"or":{"vals":[{"cmp":{"op":"OpGt","lhs":{"fiveSecondRuleRemaining":{}},"rhs":{"const":{"val":"0s"}}}},{"cmp":{"op":"OpGe","lhs":%s,"rhs":{"const":{"val":"%g"}}}}]}}`, eff, high)
+	}
+	// The preset with its Riptide sequence lines gated.
+	gated := func(high, low float64) *proto.APLRotation {
+		rot := mostInjured(t, scratchRotation(t, "file:chain_heal|"+fsrFiller(high, low)))
+		for _, item := range rot.PriorityList {
+			if item.Action.GetSequence() != nil || item.Action.GetResetSequence() != nil {
+				cond := &proto.APLValue{}
+				if err := protojson.Unmarshal([]byte(gate(high)), cond); err != nil {
+					t.Fatal(err)
+				}
+				if item.Action.Condition != nil {
+					cond = &proto.APLValue{Value: &proto.APLValue_And{And: &proto.APLValueAnd{Vals: []*proto.APLValue{item.Action.Condition, cond}}}}
+				}
+				item.Action.Condition = cond
+			}
+		}
+		return rot
+	}
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"nonstop (preset)", mostInjured(t, scratchRotation(t, "file:chain_heal"))},
+		{"5s rule: >=2000, >=800 in it", mostInjured(t, scratchRotation(t, "file:chain_heal|"+fsrFiller(2000, 800)))},
+		{"  + Riptide held too", gated(2000, 800)},
+		{"5s rule: >=1600, >=600 + Riptide held", gated(1600, 600)},
+		{"5s rule: >=1200, >=400 + Riptide held", gated(1200, 400)},
+	}
+	type fight struct {
+		name string
+		req  func(*proto.APLRotation) *proto.RaidSimRequest
+	}
+	spread := func(dps, d float64) fight {
+		return fight{fmt.Sprintf("spread fight, raid DPS %.0f, %.0f s", dps, d), func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return healingFight(t, scratchRequest(t, build, rot, d, 0, 1000), map[string]float64{"Raid DPS": dps})
+		}}
+	}
+	fights := []fight{
+		{"log replay (Chillhowl, 176 s)", func(rot *proto.APLRotation) *proto.RaidSimRequest {
+			return replayFight(t, scratchRequest(t, build, rot, 0, 0, 1000), nil)
+		}},
+		spread(600, 300), spread(900, 600),
+	}
+	for _, f := range fights {
+		fmt.Printf("\n=== %s\n  %-38s %8s %9s %7s %8s %8s\n", f.name, "rotation", "eff HPS", "overheal", "CH/min", "regen/5", "shield/5")
+		for _, r := range rots {
+			res := healingFightRun(t, f.req(r.rot))
+			fmt.Printf("  %-38s %8.1f %8.1f%% %7.1f %8.1f %8.1f\n", r.name, res.hps, 100*(1-res.hps/res.raw), res.chPerMin, res.regen5, res.shield5)
 		}
 	}
 }
