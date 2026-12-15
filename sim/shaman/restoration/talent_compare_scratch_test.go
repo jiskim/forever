@@ -1251,3 +1251,25 @@ func TestRiptideTankVsDps(t *testing.T) {
 		}
 	}
 }
+
+// Riptide targets as the other healers' logged healing grows, so more of ours gets sniped.
+func TestRiptideTargetsUnderSnipes(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	mt, ot := &proto.UnitReference{Type: proto.UnitReference_Player, Index: 6}, &proto.UnitReference{Type: proto.UnitReference_Player, Index: 2}
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"Riptide on most injured (preset)", riptideTargets(t, nil, nil, nil)},
+		{"Riptide on main tank", riptideTargets(t, mt, mt, nil)},
+		{"Riptide R3 main tank, R2 off tank", riptideTargets(t, mt, ot, nil)},
+		{"most injured + CH from MT when it pays", riptideTargets(t, nil, nil, mt)},
+	}
+	for _, other := range []float64{0, 100, 150, 200} {
+		fmt.Printf("\n=== log replay, other healers' healing %.0f%%\n  %-40s %8s %9s\n", other, "rotation", "eff HPS", "overheal")
+		for _, r := range rots {
+			res := healingFightRun(t, replayFight(t, scratchRequest(t, build, r.rot, 0, 0, 1000), map[string]float64{"Other healing scale %": other}))
+			fmt.Printf("  %-40s %8.1f %8.1f%%\n", r.name, res.hps, 100*(1-res.hps/res.raw))
+		}
+	}
+}
