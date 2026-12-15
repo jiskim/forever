@@ -1,0 +1,321 @@
+// Exports one Warcraft Logs fight as a healing timeline: the raid's players with their maximum health,
+// every hit they took, and where they stood over time, for the sim's log replay fight.
+//
+//	go run ./tools/wcl_timeline -fight 85 -o timeline.json https://forever.warcraftlogs.com/reports/<code>
+//
+// Credentials: WCL_CLIENT_ID and WCL_CLIENT_SECRET from the environment, else KEY=VALUE lines in
+// ~/.config/warcraftlogs/credentials. Client credentials reach public reports only.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const tokenURL = "https://www.warcraftlogs.com/oauth/token"
+
+// The Forever site's own API host first, in case it serves its reports alone, then the main one.
+var apiURLs = []string{"https://forever.warcraftlogs.com/api/v2/client", "https://www.warcraftlogs.com/api/v2/client"}
+
+type Player struct {
+	ID        int     `json:"id"`
+	Name      string  `json:"name"`
+	Class     string  `json:"class"`
+	MaxHealth float64 `json:"maxHealth"`
+}
+
+type Hit struct {
+	T        float64 `json:"t"` // Seconds from the pull.
+	Player   int     `json:"player"`
+	Amount   float64 `json:"amount"`   // Health lost.
+	Absorbed float64 `json:"absorbed"` // Taken by a shield instead: healing of a kind, kept apart.
+	Ability  int     `json:"ability"`
+}
+
+type Spot struct {
+	T      float64 `json:"t"`
+	Player int     `json:"player"`
+	X, Y   float64 // Yards.
+}
+
+type Timeline struct {
+	Report    string   `json:"report"`
+	Fight     int      `json:"fight"`
+	Name      string   `json:"name"`
+	Duration  float64  `json:"duration"` // Seconds.
+	Players   []Player `json:"players"`
+	Hits      []Hit    `json:"hits"`
+	Positions []Spot   `json:"positions"`
+}
+
+func main() {
+	fight := flag.Int("fight", 0, "fight id; taken from the link's fight= when 0")
+	out := flag.String("o", "", "output file; stdout when empty")
+	flag.Parse()
+	if flag.NArg() != 1 {
+		fail("usage: wcl_timeline [-fight N] [-o file] <report link or code>")
+	}
+	code, linkFight := parseReport(flag.Arg(0))
+	if *fight == 0 {
+		*fight = linkFight
+	}
+	if *fight == 0 {
+		fail("no fight id: pass -fight or a link with fight=")
+	}
+	token := accessToken()
+	api := pickAPI(token, code)
+	tl := export(api, token, code, *fight)
+	data, _ := json.MarshalIndent(tl, "", " ")
+	if *out == "" {
+		os.Stdout.Write(append(data, '\n'))
+	} else if err := os.WriteFile(*out, data, 0o644); err != nil {
+		fail(err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "%s fight %d %q: %.0f s, %d players, %d hits, %d positions (via %s)\n",
+		code, *fight, tl.Name, tl.Duration, len(tl.Players), len(tl.Hits), len(tl.Positions), api)
+}
+
+func fail(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	os.Exit(1)
+}
+
+func parseReport(arg string) (string, int) {
+	if m := regexp.MustCompile(`reports/([A-Za-z0-9]+)`).FindStringSubmatch(arg); m != nil {
+		fight := 0
+		if u, err := url.Parse(arg); err == nil {
+			fight, _ = strconv.Atoi(u.Query().Get("fight"))
+		}
+		return m[1], fight
+	}
+	return arg, 0
+}
+
+func credentials() (string, string) {
+	id, secret := os.Getenv("WCL_CLIENT_ID"), os.Getenv("WCL_CLIENT_SECRET")
+	if id != "" && secret != "" {
+		return id, secret
+	}
+	home, _ := os.UserHomeDir()
+	path := filepath.Join(home, ".config", "warcraftlogs", "credentials")
+	f, err := os.Open(path)
+	if err != nil {
+		fail("no credentials: set WCL_CLIENT_ID and WCL_CLIENT_SECRET, or write them to " + path)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), "=")
+		switch {
+		case !ok:
+		case strings.TrimSpace(k) == "WCL_CLIENT_ID":
+			id = strings.TrimSpace(v)
+		case strings.TrimSpace(k) == "WCL_CLIENT_SECRET":
+			secret = strings.TrimSpace(v)
+		}
+	}
+	if id == "" || secret == "" {
+		fail(path + " needs WCL_CLIENT_ID=... and WCL_CLIENT_SECRET=... lines")
+	}
+	return id, secret
+}
+
+func accessToken() string {
+	id, secret := credentials()
+	req, _ := http.NewRequest("POST", tokenURL, strings.NewReader("grant_type=client_credentials"))
+	req.SetBasicAuth(id, secret)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	var res struct {
+		AccessToken string `json:"access_token"`
+	}
+	if status, body := do(req, &res); status != 200 || res.AccessToken == "" {
+		fail(fmt.Sprintf("token request failed: HTTP %d %s", status, body))
+	}
+	return res.AccessToken
+}
+
+var client = &http.Client{Timeout: 60 * time.Second}
+
+func do(req *http.Request, into any) (int, string) {
+	resp, err := client.Do(req)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == 200 {
+		if err := json.Unmarshal(body, into); err != nil {
+			fail("bad JSON: " + err.Error())
+		}
+	}
+	return resp.StatusCode, string(body[:min(len(body), 300)])
+}
+
+func query(api, token, q string, vars map[string]any, into any) error {
+	payload, _ := json.Marshal(map[string]any{"query": q, "variables": vars})
+	req, _ := http.NewRequest("POST", api, bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	var res struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	status, body := do(req, &res)
+	if status != 200 {
+		return fmt.Errorf("HTTP %d %s", status, body)
+	}
+	if len(res.Errors) > 0 {
+		return fmt.Errorf("%s", res.Errors[0].Message)
+	}
+	return json.Unmarshal(res.Data, into)
+}
+
+// The first API host that knows the report.
+func pickAPI(token, code string) string {
+	var errs []string
+	for _, api := range apiURLs {
+		var res struct {
+			ReportData struct {
+				Report *struct{ Code string } `json:"report"`
+			} `json:"reportData"`
+		}
+		err := query(api, token, `query($c:String){reportData{report(code:$c){code}}}`, map[string]any{"c": code}, &res)
+		if err == nil && res.ReportData.Report != nil {
+			return api
+		}
+		errs = append(errs, fmt.Sprintf("%s: %v", api, err))
+	}
+	fail("no API host knows report " + code + ":\n  " + strings.Join(errs, "\n  "))
+	return ""
+}
+
+type event struct {
+	Timestamp     float64  `json:"timestamp"`
+	Type          string   `json:"type"`
+	SourceID      int      `json:"sourceID"`
+	TargetID      int      `json:"targetID"`
+	AbilityGameID int      `json:"abilityGameID"`
+	Amount        float64  `json:"amount"`
+	Absorbed      float64  `json:"absorbed"`
+	ResourceActor int      `json:"resourceActor"` // Whose health and spot the event carries: 1 the source, 2 the target.
+	MaxHitPoints  float64  `json:"maxHitPoints"`
+	X             *float64 `json:"x"`
+	Y             *float64 `json:"y"`
+}
+
+func export(api, token, code string, fightID int) Timeline {
+	var meta struct {
+		ReportData struct {
+			Report struct {
+				Fights []struct {
+					ID        int     `json:"id"`
+					Name      string  `json:"name"`
+					StartTime float64 `json:"startTime"`
+					EndTime   float64 `json:"endTime"`
+				} `json:"fights"`
+				MasterData struct {
+					Actors []struct {
+						ID      int    `json:"id"`
+						Name    string `json:"name"`
+						SubType string `json:"subType"`
+					} `json:"actors"`
+				} `json:"masterData"`
+			} `json:"report"`
+		} `json:"reportData"`
+	}
+	err := query(api, token, `query($c:String,$f:[Int]){reportData{report(code:$c){
+		fights(fightIDs:$f){id name startTime endTime}
+		masterData{actors(type:"Player"){id name subType}}}}}`, map[string]any{"c": code, "f": []int{fightID}}, &meta)
+	if err != nil {
+		fail("report: " + err.Error())
+	}
+	rep := meta.ReportData.Report
+	if len(rep.Fights) == 0 {
+		fail(fmt.Sprintf("report %s has no fight %d", code, fightID))
+	}
+	f := rep.Fights[0]
+	tl := Timeline{Report: code, Fight: fightID, Name: f.Name, Duration: (f.EndTime - f.StartTime) / 1000}
+
+	players := map[int]*Player{}
+	for _, a := range rep.MasterData.Actors {
+		players[a.ID] = &Player{ID: a.ID, Name: a.Name, Class: a.SubType}
+	}
+	seen := map[int]bool{}
+	at := func(e event) float64 { return (e.Timestamp - f.StartTime) / 1000 }
+	note := func(e event) {
+		who := e.TargetID
+		if e.ResourceActor == 1 {
+			who = e.SourceID
+		}
+		p := players[who]
+		if p == nil || e.X == nil || e.Y == nil {
+			return
+		}
+		seen[who] = true
+		p.MaxHealth = max(p.MaxHealth, e.MaxHitPoints)
+		// Warcraft Logs gives map coordinates in hundredths of a yard. TODO: check against a known distance.
+		tl.Positions = append(tl.Positions, Spot{T: at(e), Player: who, X: *e.X / 100, Y: *e.Y / 100})
+	}
+	for _, dataType := range []string{"DamageTaken", "Healing"} {
+		for _, e := range events(api, token, code, fightID, f.StartTime, f.EndTime, dataType) {
+			note(e)
+			if dataType == "DamageTaken" && e.Type == "damage" && players[e.TargetID] != nil {
+				seen[e.TargetID] = true
+				tl.Hits = append(tl.Hits, Hit{T: at(e), Player: e.TargetID, Amount: e.Amount, Absorbed: e.Absorbed, Ability: e.AbilityGameID})
+			}
+		}
+	}
+	for id, p := range players {
+		if seen[id] {
+			tl.Players = append(tl.Players, *p)
+		}
+	}
+	sort.Slice(tl.Players, func(i, j int) bool { return tl.Players[i].ID < tl.Players[j].ID })
+	sort.SliceStable(tl.Hits, func(i, j int) bool { return tl.Hits[i].T < tl.Hits[j].T })
+	sort.SliceStable(tl.Positions, func(i, j int) bool { return tl.Positions[i].T < tl.Positions[j].T })
+	return tl
+}
+
+// Every event of the type in the fight, page by page.
+func events(api, token, code string, fightID int, start, end float64, dataType string) []event {
+	var all []event
+	for from := start; ; {
+		var res struct {
+			ReportData struct {
+				Report struct {
+					Events struct {
+						Data              []event  `json:"data"`
+						NextPageTimestamp *float64 `json:"nextPageTimestamp"`
+					} `json:"events"`
+				} `json:"report"`
+			} `json:"reportData"`
+		}
+		err := query(api, token, `query($c:String,$f:[Int],$s:Float,$e:Float){reportData{report(code:$c){
+			events(fightIDs:$f,startTime:$s,endTime:$e,dataType:`+dataType+`,includeResources:true,limit:10000){data nextPageTimestamp}}}}`,
+			map[string]any{"c": code, "f": []int{fightID}, "s": from, "e": end}, &res)
+		if err != nil {
+			fail(dataType + " events: " + err.Error())
+		}
+		ev := res.ReportData.Report.Events
+		all = append(all, ev.Data...)
+		if ev.NextPageTimestamp == nil || *ev.NextPageTimestamp <= from {
+			return all
+		}
+		from = *ev.NextPageTimestamp
+	}
+}
