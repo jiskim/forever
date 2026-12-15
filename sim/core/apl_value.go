@@ -126,6 +126,10 @@ func (rot *APLRotation) newAPLValueWithContext(config *proto.APLValue, groupVari
 	// Resources
 	case *proto.APLValue_CurrentHealth:
 		value = rot.newValueCurrentHealth(config.GetCurrentHealth(), config.Uuid)
+	case *proto.APLValue_SpellEffectiveHeal:
+		value = rot.newValueSpellEffectiveHeal(config.GetSpellEffectiveHeal(), config.Uuid)
+	case *proto.APLValue_InjuredInChainRange:
+		value = rot.newValueInjuredInChainRange(config.GetInjuredInChainRange(), config.Uuid)
 	case *proto.APLValue_CurrentHealthPercent:
 		value = rot.newValueCurrentHealthPercent(config.GetCurrentHealthPercent(), config.Uuid)
 	case *proto.APLValue_CurrentMana:

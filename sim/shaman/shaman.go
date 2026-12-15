@@ -241,5 +241,8 @@ func (shaman *Shaman) directHealSpellConfig(row *spelldata.Spell) core.SpellConf
 	config.ApplyEffects = func(sim *core.Simulation, target *core.Unit, spell *core.Spell) {
 		spell.CalcAndDealHealing(sim, target, heal.Average(), spell.OutcomeHealingCrit)
 	}
+	config.ExpectedEffectiveHealing = func(sim *core.Simulation, target *core.Unit, spell *core.Spell) float64 {
+		return min(spell.ExpectedHealing(sim, target, heal.Average()), target.MissingHealth())
+	}
 	return config
 }

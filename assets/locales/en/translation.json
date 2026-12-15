@@ -2045,6 +2045,22 @@
 					"label": "Current Health %",
 					"tooltip": "Current health as a percentage of max health"
 				},
+				"injured_in_chain_range": {
+					"label": "Injured In Chain Range",
+					"tooltip": "How many of the players a Chain Heal on the target would reach are missing at least the set health. The chain takes the target, then the most injured player not yet reached within jump range of the last one. Players whose health the fight does not track count as injured.",
+					"max_targets": {
+						"label": "Targets",
+						"tooltip": "How many players the chain reaches at most; 0 for Chain Heal's 3"
+					},
+					"jump_yards": {
+						"label": "Jump Range",
+						"tooltip": "Yards from one player to the next; 0 for Chain Heal's 12.5"
+					},
+					"min_missing": {
+						"label": "Missing Health",
+						"tooltip": "How much health a player must be missing to count"
+					}
+				},
 				"max_health": {
 					"label": "Max Health",
 					"tooltip": "Maximum health of the unit"
@@ -2237,6 +2253,18 @@
 				"spell_in_flight": {
 					"label": "Spell in Flight",
 					"tooltip": "<b>True</b> if this spell is currently in flight, otherwise <b>False</b>."
+				},
+				"spell_effective_heal": {
+					"label": "Spell Effective Heal",
+					"tooltip": "The healing a heal would land on the target if you cast it now: crits averaged in, each target held to its missing health, summed over a Chain Heal's bounces. Only heals that state it have one.",
+					"per_second": {
+						"label": "Per Second",
+						"tooltip": "Divide by the cast time, or the GCD for an instant"
+					},
+					"per_mana": {
+						"label": "Per Mana",
+						"tooltip": "Divide by the current mana cost; wins over Per Second"
+					}
 				},
 				"spell_expected_dpet": {
 					"label": "Spell Expected DPET",

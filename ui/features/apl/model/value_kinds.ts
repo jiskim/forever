@@ -33,6 +33,7 @@ import {
 	APLValueCurrentGenericResource,
 	APLValueCurrentHealth,
 	APLValueCurrentHealthPercent,
+	APLValueInjuredInChainRange,
 	APLValueCurrentMana,
 	APLValueCurrentManaPercent,
 	APLValueCurrentManaRegen,
@@ -90,6 +91,7 @@ import {
 	APLValueSpellChanneledTicks,
 	APLValueSpellCPM,
 	APLValueSpellCurrentCost,
+	APLValueSpellEffectiveHeal,
 	APLValueSpellExpectedDpet,
 	APLValueSpellFullCooldown,
 	APLValueSpellGCDHastedDuration,
@@ -144,6 +146,7 @@ import {
 	mathOperatorFieldConfig,
 	minIcdInput,
 	mobTypeFieldConfig,
+	numberFieldConfig,
 	placeholderNameFieldConfig,
 	potionSlotFieldConfig,
 	reactionTimeCheckbox,
@@ -430,6 +433,28 @@ export const valueKinds: { [f in ValidAPLValueKind]: ValueKindModel<APLValueImpl
 		newValue: APLValueCurrentHealthPercent.create,
 		includeIf: (_: Player<any>, isPrepull: boolean) => !isPrepull,
 		fields: [unitFieldConfig('sourceUnit', 'aura_sources')],
+	}),
+	injuredInChainRange: inputBuilder({
+		label: i18n.t('rotation_tab.apl.values.injured_in_chain_range.label'),
+		submenu: ['resources', 'health'],
+		shortDescription: i18n.t('rotation_tab.apl.values.injured_in_chain_range.tooltip'),
+		newValue: APLValueInjuredInChainRange.create,
+		includeIf: (player: Player<any>, isPrepull: boolean) => !isPrepull && player.getPlayerSpec().isHealingSpec,
+		fields: [
+			unitFieldConfig('targetUnit', 'players'),
+			numberFieldConfig('maxTargets', false, {
+				label: i18n.t('rotation_tab.apl.values.injured_in_chain_range.max_targets.label'),
+				labelTooltip: i18n.t('rotation_tab.apl.values.injured_in_chain_range.max_targets.tooltip'),
+			}),
+			numberFieldConfig('jumpYards', true, {
+				label: i18n.t('rotation_tab.apl.values.injured_in_chain_range.jump_yards.label'),
+				labelTooltip: i18n.t('rotation_tab.apl.values.injured_in_chain_range.jump_yards.tooltip'),
+			}),
+			numberFieldConfig('minMissing', true, {
+				label: i18n.t('rotation_tab.apl.values.injured_in_chain_range.min_missing.label'),
+				labelTooltip: i18n.t('rotation_tab.apl.values.injured_in_chain_range.min_missing.tooltip'),
+			}),
+		],
 	}),
 	maxHealth: inputBuilder({
 		label: i18n.t('rotation_tab.apl.values.max_health.label'),
@@ -810,6 +835,23 @@ export const valueKinds: { [f in ValidAPLValueKind]: ValueKindModel<APLValueImpl
 		newValue: APLValueSpellInFlight.create,
 		includeIf: (_: Player<any>, isPrepull: boolean) => !isPrepull,
 		fields: [actionIdFieldConfig('spellId', 'spells_with_travelTime', '')],
+	}),
+	spellEffectiveHeal: inputBuilder({
+		label: i18n.t('rotation_tab.apl.values.spell_effective_heal.label'),
+		submenu: ['spell'],
+		shortDescription: i18n.t('rotation_tab.apl.values.spell_effective_heal.tooltip'),
+		newValue: APLValueSpellEffectiveHeal.create,
+		includeIf: (player: Player<any>, isPrepull: boolean) => !isPrepull && player.getPlayerSpec().isHealingSpec,
+		fields: [
+			unitFieldConfig('targetUnit', 'players'),
+			actionIdFieldConfig('spellId', 'friendly_spells', ''),
+			booleanFieldConfig('perSecond', i18n.t('rotation_tab.apl.values.spell_effective_heal.per_second.label'), {
+				labelTooltip: i18n.t('rotation_tab.apl.values.spell_effective_heal.per_second.tooltip'),
+			}),
+			booleanFieldConfig('perMana', i18n.t('rotation_tab.apl.values.spell_effective_heal.per_mana.label'), {
+				labelTooltip: i18n.t('rotation_tab.apl.values.spell_effective_heal.per_mana.tooltip'),
+			}),
+		],
 	}),
 	spellExpectedDpet: inputBuilder({
 		label: i18n.t('rotation_tab.apl.values.spell_expected_dpet.label'),

@@ -847,6 +847,11 @@ func (spell *Spell) OutcomeExpectedMagicCrit(_ *Simulation, result *SpellResult,
 	result.Damage *= averageMultiplier
 }
 
+// A heal's average over its crit chance.
+func (spell *Spell) OutcomeExpectedHealingCrit(_ *Simulation, result *SpellResult, attackTable *AttackTable) {
+	result.Damage *= 1 + spell.HealingCritChance(result.Target)*(spell.CritDamageMultiplier(attackTable)-1)
+}
+
 func (spell *Spell) OutcomeExpectedMagicHitAndCrit(_ *Simulation, result *SpellResult, attackTable *AttackTable) {
 	averageMultiplier := 1.0
 	averageMultiplier -= spell.SpellChanceToMiss(attackTable)

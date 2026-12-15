@@ -260,6 +260,8 @@ APLValueWarlockAssignedCurseIsActive warlock_assigned_curse_is_active = 59;
 		APLValueDruidExcessEnergy druid_excess_energy = 137;
 		APLValueHunterActiveHawks hunter_active_hawks = 148;
 		APLValueHunterWeaveWindow hunter_weave_window = 150;
+		APLValueInjuredInChainRange injured_in_chain_range = 151;
+		APLValueSpellEffectiveHeal spell_effective_heal = 152;
 
 		// Variable reference
 		APLValueVariableRef variable_ref = 111;
@@ -563,6 +565,16 @@ message APLValueCurrentHealth {
 message APLValueCurrentHealthPercent {
     UnitReference source_unit = 1;
 }
+// How many of the players a chain heal on the target would reach are missing at least min_missing health. The chain
+// takes the target, then each time the most injured player not yet reached within jump_yards of the last one, as
+// Chain Heal's bounces do. Players whose health the fight does not track count as injured; so does everyone in reach
+// in a fight that places nobody.
+message APLValueInjuredInChainRange {
+    UnitReference target_unit = 1;
+    int32 max_targets = 2; // 0 for Chain Heal's 3.
+    double jump_yards = 3; // 0 for Chain Heal's 12.5.
+    double min_missing = 4; // Health.
+}
 message APLValueCurrentMana {
     UnitReference source_unit = 1;
 }
@@ -693,6 +705,15 @@ message APLValueSpellInFlight{
 message APLValueSpellExpectedDpet {
 	ActionID spell_id = 1;
 	UnitReference target_unit = 2;
+}
+// The healing a heal on the target would land right now with crits averaged in and no overheal: each target's
+// expected heal held to its missing health, summed over a chain heal's bounces. Only heals that state an expected
+// effective heal have one.
+message APLValueSpellEffectiveHeal {
+	ActionID spell_id = 1;
+	UnitReference target_unit = 2;
+	bool per_second = 3; // Per second of cast time, or of the GCD for an instant.
+	bool per_mana = 4; // Per point of the spell's current mana cost; over per_second when both are set.
 }
 message APLValueSpellIsHitCapped {
 	ActionID spell_id = 1;

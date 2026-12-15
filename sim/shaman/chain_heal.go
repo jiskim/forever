@@ -41,6 +41,27 @@ func (shaman *Shaman) RegisterChainHeal() {
 				spell.DealHealing(sim, result)
 			}
 		}
+		// The same path as the cast, each heal held to its target's missing health.
+		config.ExpectedEffectiveHealing = func(sim *core.Simulation, target *core.Unit, spell *core.Spell) float64 {
+			base := spell.DamageMultiplier
+			multiplier := base * shaman.riptideChainHealMultiplier(target)
+			order := chainHealBounceOrder(dummies, target)
+			healed := []*core.Unit{target}
+			total := 0.0
+			for unit := target; unit != nil; {
+				spell.DamageMultiplier = multiplier
+				total += min(spell.ExpectedHealing(sim, unit, heal.Average()), unit.MissingHealth())
+				multiplier *= float64(heal.ChainAmp)
+				if len(healed) >= int(heal.ChainTargets) {
+					break
+				}
+				if unit = nextChainHealBounce(order, healed); unit != nil {
+					healed = append(healed, unit)
+				}
+			}
+			spell.DamageMultiplier = base
+			return total
+		}
 		shaman.RegisterSpell(config)
 	})
 }

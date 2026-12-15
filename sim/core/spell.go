@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/wowsims/forever/sim/core/proto"
@@ -73,7 +74,9 @@ type SpellConfig struct {
 
 	// Optional field. Calculates expected average damage.
 	ExpectedInitialDamage ExpectedDamageCalculator
-	ExpectedTickDamage    ExpectedDamageCalculator
+	// The healing a cast on the target would land now, overheal left out, for rotations that weigh heals. Optional.
+	ExpectedEffectiveHealing func(sim *Simulation, target *Unit, spell *Spell) float64
+	ExpectedTickDamage       ExpectedDamageCalculator
 
 	Dot    DotConfig
 	Hot    DotConfig
@@ -168,6 +171,7 @@ type Spell struct {
 
 	// Optional field. Calculates expected average damage.
 	expectedInitialDamageInternal ExpectedDamageCalculator
+	expectedEffectiveHealing      func(sim *Simulation, target *Unit, spell *Spell) float64
 	expectedTickDamageInternal    ExpectedDamageCalculator
 	expecting                     bool // While an expected-damage call runs: BonusVariance and WholeHitVariance do not roll.
 
@@ -331,6 +335,7 @@ func (unit *Unit) RegisterSpell(config SpellConfig) *Spell {
 		ApplyEffects: config.ApplyEffects,
 
 		expectedInitialDamageInternal: config.ExpectedInitialDamage,
+		expectedEffectiveHealing:      config.ExpectedEffectiveHealing,
 		expectedTickDamageInternal:    config.ExpectedTickDamage,
 
 		BonusHitPercent:          config.BonusHitPercent,
@@ -988,6 +993,23 @@ func (spell *Spell) expectedDamage(sim *Simulation, target *Unit, calculator Exp
 	spell.finalizeExpectedDamage(result)
 	return result.Damage
 }
+
+// The heal a spell would land on the target with baseHealing, its bonus roll at its mean and crits averaged in,
+// overheal included. Nothing is dealt.
+func (spell *Spell) ExpectedHealing(sim *Simulation, target *Unit, baseHealing float64) float64 {
+	return spell.expectedDamage(sim, target, func(sim *Simulation, target *Unit, spell *Spell, _ bool) *SpellResult {
+		return spell.CalcHealing(sim, target, baseHealing, spell.OutcomeExpectedHealingCrit)
+	}, false)
+}
+
+// The health the unit is missing; all of it, as far as heals can tell, when its health is not tracked.
+func (unit *Unit) MissingHealth() float64 {
+	if !unit.HasHealthBar() || unit.MaxHealth() <= 0 {
+		return math.Inf(1)
+	}
+	return max(0, unit.MaxHealth()-unit.CurrentHealth())
+}
+
 func (spell *Spell) ExpectedInitialDamage(sim *Simulation, target *Unit) float64 {
 	return spell.expectedDamage(sim, target, spell.expectedInitialDamageInternal, false)
 }
