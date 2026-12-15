@@ -790,3 +790,85 @@ func TestHealingFightStatWeights(t *testing.T) {
 		}
 	}
 }
+
+// The log replay fight with the timeline from SCRATCH_TIMELINE, its inputs changed by set.
+func replayFight(t *testing.T, req *proto.RaidSimRequest, set map[string]float64) *proto.RaidSimRequest {
+	data, err := os.ReadFile(os.Getenv("SCRATCH_TIMELINE"))
+	if err != nil {
+		t.Fatal("set SCRATCH_TIMELINE to a wcl_timeline export: ", err)
+	}
+	tl := &proto.HealingTimeline{}
+	if err := protojson.Unmarshal(data, tl); err != nil {
+		t.Fatal(err)
+	}
+	target := googleProto.Clone(core.GetPresetTargetWithPath("Default/Healing: Log Replay").Config).(*proto.Target)
+	for _, in := range target.TargetInputs {
+		if v, ok := set[in.Label]; ok {
+			in.NumberValue = v
+			in.BoolValue = v != 0
+		}
+	}
+	target.HealingTimeline = tl
+	req.Encounter = googleProto.Clone(req.Encounter).(*proto.Encounter)
+	req.Encounter.Targets = []*proto.Target{target}
+	req.Encounter.Duration = tl.Duration
+	req.Encounter.DurationVariation = 0
+	return req
+}
+
+// The sim healer in the replaced healer's place: effective HPS by rotation, against what they did in the log.
+func TestLogReplay(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"CH R2 preset, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal"))},
+		{"CH R3>70% else R2, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOnIf(10623, "70%")+","+castOn(10622)))},
+		{"CH R3, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10623)))},
+		{"HW R8, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10395)))},
+		{"CH R2 preset, fixed on member 1", scratchRotation(t, "file:chain_heal")},
+	}
+	cases := []struct {
+		name string
+		set  map[string]float64
+	}{
+		{"as logged", nil},
+		{"no Prayer of Mending", map[string]float64{"Simulate Prayer of Mending": 0}},
+	}
+	for _, c := range cases {
+		fmt.Printf("\n=== %s\n  %-34s %8s %8s %9s %8s\n", c.name, "rotation", "eff HPS", "raw HPS", "overheal", "CH tgts")
+		for _, r := range rots {
+			res := healingFightRun(t, replayFight(t, scratchRequest(t, build, r.rot, 0, 0, 2000), c.set))
+			fmt.Printf("  %-34s %8.1f %8.1f %8.1f%% %8.2f\n", r.name, res.hps, res.raw, 100*(1-res.hps/res.raw), res.chTargets)
+		}
+	}
+}
+
+// Prayer of Mending procs per replay, from the dummies' health metrics, against the log's.
+func TestLogReplayMendingProcs(t *testing.T) {
+	rot := mostInjured(t, scratchRotation(t, "file:chain_heal"))
+	req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", rot, 0, 0, 500), nil)
+	res := core.RunRaidSim(req)
+	if res.Error != nil {
+		t.Fatal(res.Error.Message)
+	}
+	var procs, gain, logged float64
+	for _, party := range res.RaidMetrics.Parties {
+		for _, p := range party.Players {
+			for _, r := range p.Resources {
+				if r.Type == proto.ResourceType_ResourceTypeHealth && r.Id.GetSpellId() == 1313381 {
+					procs += float64(r.Events)
+					gain += r.ActualGain
+				}
+			}
+		}
+	}
+	for _, h := range req.Encounter.Targets[0].HealingTimeline.Heals {
+		if h.PrayerOfMending {
+			logged++
+		}
+	}
+	n := float64(req.SimOptions.Iterations)
+	fmt.Printf("Prayer of Mending procs per fight: sim %.1f (on raid members), log %.0f (all players); health restored per fight %.0f\n", procs/n, logged, gain/n)
+}
