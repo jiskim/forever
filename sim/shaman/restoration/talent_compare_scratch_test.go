@@ -21,6 +21,7 @@ import (
 	"github.com/wowsims/forever/sim/core"
 	"github.com/wowsims/forever/sim/core/proto"
 	"github.com/wowsims/forever/sim/core/simsignals"
+	"github.com/wowsims/forever/sim/core/stats"
 	_ "github.com/wowsims/forever/sim/encounters"
 )
 
@@ -1324,5 +1325,127 @@ func TestLogReplayStatWeights(t *testing.T) {
 			fmt.Printf("  %-22s HPS per HealP %.3f | MP5 %.2f Spirit %.2f Int %.2f HealP 1 Crit %.2f Haste %.2f | %s\n", r.name, res.Hps.Weights.Stats[proto.Stat_StatHealingPower],
 				ep[proto.Stat_StatMP5], ep[proto.Stat_StatSpirit], ep[proto.Stat_StatIntellect], ep[proto.Stat_StatCritRating], ep[proto.Stat_StatHasteRating], prio)
 		}
+	}
+}
+
+// How often the sim's shaman dies in the log replay now that it takes its logged hits, by damage scale.
+func TestReplayHealerDeaths(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	rot := riptideTargets(t, nil, nil, nil)
+	for _, set := range []map[string]float64{
+		{"Healer takes its hits": 0}, {"Damage scale %": 100}, {"Damage scale %": 125}, {"Damage scale %": 150}, {"Damage scale %": 175},
+	} {
+		req := replayFight(t, scratchRequest(t, build, rot, 0, 0, 2000), set)
+		res := core.RunRaidSim(req)
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		p := res.RaidMetrics.Parties[0].Players[0]
+		var hps float64
+		r := healingFightRun(t, req)
+		hps = r.hps
+		fmt.Printf("  %-28v eff HPS %6.1f  chance of death %5.1f%%\n", set, hps, 100*p.ChanceOfDeath)
+	}
+}
+
+func TestReplayHealerSheet(t *testing.T) {
+	req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", riptideTargets(t, nil, nil, nil), 0, 0, 1), nil)
+	sim := core.NewSim(req, simsignals.CreateSignals())
+	sim.Reset()
+	u := &sim.Raid.Parties[0].Players[0].GetCharacter().Unit
+	s := u.GetStats()
+	fmt.Printf("sim shaman: health %.0f stamina %.0f armor %.0f frost res %.0f arcane res %.0f shadow res %.0f\n",
+		u.MaxHealth(), s[stats.Stamina], s[stats.Armor], s[stats.FrostResistance], s[stats.ArcaneResistance], s[stats.ShadowResistance])
+}
+
+// Chance of death on the replay with extra resistance of the school given by SCRATCH_SCHOOL, against the log's.
+func TestReplayResistanceDeaths(t *testing.T) {
+	school := map[string]proto.Stat{"frost": proto.Stat_StatFrostResistance, "arcane": proto.Stat_StatArcaneResistance}[os.Getenv("SCRATCH_SCHOOL")]
+	for _, extra := range []float64{0, 20, 40, 60, 80, 100} {
+		req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", riptideTargets(t, nil, nil, nil), 0, 0, 2000), nil)
+		bonus := make([]float64, len(proto.Stat_name))
+		bonus[school] = extra
+		req.Raid.Parties[0].Players[0].BonusStats = &proto.UnitStats{Stats: bonus}
+		res := core.RunRaidSim(req)
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		p := res.RaidMetrics.Parties[0].Players[0]
+		var taken, raw float64
+		for _, tgt := range res.EncounterMetrics.Targets {
+			for _, a := range tgt.Actions {
+				for _, tg := range a.Targets {
+					taken += tg.Damage
+				}
+			}
+		}
+		_ = raw
+		fmt.Printf("  +%3.0f resistance: chance of death %5.1f%%  eff HPS %6.1f  damage taken by the shaman per run %6.0f\n", extra, 100*p.ChanceOfDeath, p.Hps.Avg, taken/float64(req.SimOptions.Iterations))
+	}
+}
+
+// One logged run of the replay: when the shaman dies, its health and casts before it.
+func TestReplayDeathLog(t *testing.T) {
+	for seed := int64(1); seed < 30; seed++ {
+		req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", riptideTargets(t, nil, nil, nil), 0, 0, 1), nil)
+		req.SimOptions.Debug = true
+		req.SimOptions.RandomSeed = seed
+		res := core.RunRaidSim(req)
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		if !strings.Contains(res.Logs, "Dead") {
+			continue
+		}
+		lines := strings.Split(res.Logs, "\n")
+		for i, l := range lines {
+			if strings.Contains(l, "Dead") {
+				for _, m := range lines[max(0, i-400) : i+1] {
+					if strings.Contains(m, "Dead") || strings.Contains(m, "Tag: 31149") && strings.Contains(m, "AfterOutcome") ||
+						strings.Contains(m, "[ (#1)]") && (strings.Contains(m, "ealth") || strings.Contains(m, "Casting") || strings.Contains(m, "Completed cast")) {
+						fmt.Println(m)
+					}
+				}
+				return
+			}
+		}
+	}
+}
+
+// Stat weights on the replay with the shaman taking its hits: Stamina, armor and the fight's resistances beside the
+// healing stats. SCRATCH_EXTRA_RES adds that much resistance of every school first, to match the log's resists.
+func TestReplaySurvivalStatWeights(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	statList := []proto.Stat{proto.Stat_StatMP5, proto.Stat_StatSpirit, proto.Stat_StatIntellect, proto.Stat_StatHealingPower,
+		proto.Stat_StatCritRating, proto.Stat_StatStamina, proto.Stat_StatArmor,
+		proto.Stat_StatFrostResistance, proto.Stat_StatArcaneResistance, proto.Stat_StatShadowResistance}
+	names := map[proto.Stat]string{proto.Stat_StatMP5: "MP5", proto.Stat_StatSpirit: "Spirit", proto.Stat_StatIntellect: "Int",
+		proto.Stat_StatHealingPower: "HealP", proto.Stat_StatCritRating: "Crit", proto.Stat_StatStamina: "Stam", proto.Stat_StatArmor: "Armor",
+		proto.Stat_StatFrostResistance: "FrostR", proto.Stat_StatArcaneResistance: "ArcR", proto.Stat_StatShadowResistance: "ShadR"}
+	var extra float64
+	fmt.Sscanf(os.Getenv("SCRATCH_EXTRA_RES"), "%g", &extra)
+	for _, scale := range []float64{100, 125} {
+		req := replayFight(t, scratchRequest(t, build, riptideTargets(t, nil, nil, nil), 0, 0, 5000), map[string]float64{"Damage scale %": scale})
+		bonus := make([]float64, len(proto.Stat_name))
+		for _, s := range []proto.Stat{proto.Stat_StatFrostResistance, proto.Stat_StatArcaneResistance, proto.Stat_StatShadowResistance} {
+			bonus[s] = extra
+		}
+		req.Raid.Parties[0].Players[0].BonusStats = &proto.UnitStats{Stats: bonus}
+		base := core.RunRaidSim(req)
+		res := core.StatWeights(&proto.StatWeightsRequest{
+			Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+			SimOptions:   &proto.SimOptions{Iterations: 5000, RandomSeed: 101},
+			StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+		})
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		ep := res.Hps.EpValues.Stats
+		line := ""
+		for _, s := range statList {
+			line += fmt.Sprintf(" %s %.2f", names[s], ep[s])
+		}
+		fmt.Printf("  damage %3.0f%%, +%.0f res: chance of death %4.1f%%, eff HPS %.0f |%s\n", scale, extra,
+			100*base.RaidMetrics.Parties[0].Players[0].ChanceOfDeath, base.RaidMetrics.Parties[0].Players[0].Hps.Avg, line)
 	}
 }
