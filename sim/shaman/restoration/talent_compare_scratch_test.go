@@ -10,6 +10,7 @@ package restoration
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/wowsims/forever/sim/core"
 	"github.com/wowsims/forever/sim/core/proto"
+	_ "github.com/wowsims/forever/sim/encounters"
 )
 
 const waterShield = `{"action":{"castSpell":{"spellId":{"spellId":408510}},"condition":{"not":{"val":{"auraIsActive":{"auraId":{"spellId":408510}}}}}}}`
@@ -619,6 +621,172 @@ func TestRiptideRanks(t *testing.T) {
 				fmt.Printf(" %8.1f", scratchRun(t, scratchRequest(t, build, rot, d, 0, 4000)).hps)
 			}
 			fmt.Println()
+		}
+	}
+}
+
+// The random healing fight, with its inputs changed by set (label -> number; a Bool input takes 0 or 1).
+func healingFight(t *testing.T, req *proto.RaidSimRequest, set map[string]float64) *proto.RaidSimRequest {
+	preset := core.GetPresetTargetWithPath("Default/Healing: Random Raid")
+	if preset == nil {
+		t.Fatal("no healing fight preset")
+	}
+	target := googleProto.Clone(preset.Config).(*proto.Target)
+	for _, in := range target.TargetInputs {
+		if v, ok := set[in.Label]; ok {
+			in.NumberValue = v
+			in.BoolValue = v != 0
+		}
+	}
+	req.Encounter = googleProto.Clone(req.Encounter).(*proto.Encounter)
+	req.Encounter.Targets = []*proto.Target{target}
+	return req
+}
+
+var raid1Target = regexp.MustCompile(`"target":\s*\{\s*"type":\s*"Player",\s*"index":\s*1\s*\}`)
+
+// The rotation with every action on raid member 1 aimed at the most injured member instead.
+func mostInjured(t *testing.T, rot *proto.APLRotation) *proto.APLRotation {
+	b, err := protojson.Marshal(rot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &proto.APLRotation{}
+	if err := protojson.Unmarshal([]byte(raid1Target.ReplaceAllString(string(b), `"target":{"type":"MostInjuredFriendlyTarget"}`)), out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+type healingFightResult struct {
+	hps, raw, chTargets float64
+}
+
+func healingFightRun(t *testing.T, req *proto.RaidSimRequest) healingFightResult {
+	res := core.RunRaidSim(req)
+	if res.Error != nil {
+		t.Fatal(res.Error.Message)
+	}
+	p := res.RaidMetrics.Parties[0].Players[0]
+	n := float64(req.SimOptions.Iterations)
+	var raw, chCasts, chHits float64
+	for _, a := range p.Actions {
+		id := a.Id.GetSpellId()
+		for _, tg := range a.Targets {
+			raw += tg.Healing
+			if id == 1064 || id == 10622 || id == 10623 {
+				chCasts += float64(tg.Casts)
+				chHits += float64(tg.Hits + tg.Crits)
+			}
+		}
+	}
+	r := healingFightResult{hps: p.Hps.Avg, raw: raw / n / req.Encounter.Duration}
+	if chCasts > 0 {
+		r.chTargets = chHits / chCasts
+	}
+	return r
+}
+
+// Effective HPS in the random healing fight, by incoming raid damage, for the main rotations aimed at
+// the most injured member, and the Chain Heal preset left on raid member 1.
+func TestHealingFight(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	rots := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"CH R2 preset, fixed on member 1", scratchRotation(t, "file:chain_heal")},
+		{"CH R2 preset, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal"))},
+		{"CH R3>70% else R2, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOnIf(10623, "70%")+","+castOn(10622)))},
+		{"CH R3, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10623)))},
+		{"HW R8, most injured", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10395)))},
+	}
+	for _, d := range []float64{180, 300} {
+		for _, dps := range []float64{600, 900, 1200, 1500} {
+			fmt.Printf("\n=== %.0f s, raid DPS %.0f (9 members x 5000 HP, 15 yd spread, caster walks 2 s every ~20 s)\n", d, dps)
+			fmt.Printf("  %-34s %8s %8s %9s %8s\n", "rotation", "eff HPS", "raw HPS", "overheal", "CH tgts")
+			for _, r := range rots {
+				res := healingFightRun(t, healingFight(t, scratchRequest(t, build, r.rot, d, 0, 2000), map[string]float64{"Raid DPS": dps}))
+				fmt.Printf("  %-34s %8.1f %8.1f %8.1f%% %8.2f\n", r.name, res.hps, res.raw, 100*(1-res.hps/res.raw), res.chTargets)
+			}
+		}
+	}
+}
+
+// How spread and caster movement change the Chain Heal preset aimed at the most injured member.
+func TestHealingFightKnobs(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	rot := mostInjured(t, scratchRotation(t, "file:chain_heal"))
+	cases := []struct {
+		name string
+		set  map[string]float64
+	}{
+		{"stacked, no walking", map[string]float64{"Spread (yards)": 0, "Caster move interval (s)": 0}},
+		{"15 yd spread, no walking", map[string]float64{"Caster move interval (s)": 0}},
+		{"15 yd spread, 2 s walk / ~20 s (default)", nil},
+		{"15 yd spread, 2 s walk / ~20 s, cancel casts", map[string]float64{"Finish casts before moving": 0}},
+		{"15 yd spread, 3 s walk / ~10 s", map[string]float64{"Caster move interval (s)": 10, "Caster move duration (s)": 3}},
+		{"25 yd spread, 2 s walk / ~20 s", map[string]float64{"Spread (yards)": 25}},
+	}
+	fmt.Printf("  %-46s %8s %8s %9s %8s\n", "setting", "eff HPS", "raw HPS", "overheal", "CH tgts")
+	for _, c := range cases {
+		set := map[string]float64{"Raid DPS": 1200}
+		for k, v := range c.set {
+			set[k] = v
+		}
+		res := healingFightRun(t, healingFight(t, scratchRequest(t, build, rot, 300, 0, 2000), set))
+		fmt.Printf("  %-46s %8.1f %8.1f %8.1f%% %8.2f\n", c.name, res.hps, res.raw, 100*(1-res.hps/res.raw), res.chTargets)
+	}
+}
+
+// Effective-HPS stat weights in the spread healing fight, by fight length, for the rotation with the most effective HPS.
+func TestHealingFightStatWeights(t *testing.T) {
+	build := "-2552000100002-3530003315013151"
+	cands := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"CH R2 preset", mostInjured(t, scratchRotation(t, "file:chain_heal"))},
+		{"CH R3>70% else R2", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOnIf(10623, "70%")+","+castOn(10622)))},
+		{"CH R3", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10623)))},
+		{"HW R8", mostInjured(t, scratchRotation(t, "file:chain_heal|"+castOn(10395)))},
+	}
+	statList := []proto.Stat{proto.Stat_StatMP5, proto.Stat_StatSpirit, proto.Stat_StatIntellect,
+		proto.Stat_StatHealingPower, proto.Stat_StatCritRating, proto.Stat_StatHasteRating}
+	names := map[proto.Stat]string{proto.Stat_StatMP5: "MP5", proto.Stat_StatSpirit: "Spirit", proto.Stat_StatIntellect: "Int",
+		proto.Stat_StatHealingPower: "HealP", proto.Stat_StatCritRating: "Crit", proto.Stat_StatHasteRating: "Haste"}
+	for _, dps := range []float64{900, 1500} {
+		set := map[string]float64{"Raid DPS": dps}
+		fmt.Printf("\n=== raid DPS %.0f\n", dps)
+		for _, d := range []float64{60, 120, 180, 240, 300, 420} {
+			best, bestHPS := -1, 0.0
+			for i, c := range cands {
+				r := healingFightRun(t, healingFight(t, scratchRequest(t, build, c.rot, d, 0, 2000), set))
+				if r.hps > bestHPS {
+					best, bestHPS = i, r.hps
+				}
+			}
+			req := healingFight(t, scratchRequest(t, build, cands[best].rot, d, 0, 20000), set)
+			res := core.StatWeights(&proto.StatWeightsRequest{
+				Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+				SimOptions:   &proto.SimOptions{Iterations: 20000, RandomSeed: 101},
+				StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+			})
+			if res.Error != nil {
+				t.Fatal(res.Error.Message)
+			}
+			ep := res.Hps.EpValues.Stats
+			order := append([]proto.Stat(nil), statList...)
+			sort.SliceStable(order, func(i, j int) bool { return ep[order[i]] > ep[order[j]] })
+			prio := ""
+			for i, s := range order {
+				if i > 0 {
+					prio += " > "
+				}
+				prio += names[s]
+			}
+			fmt.Printf("  BEST %3.0fs | %-18s %6.1f | MP5 %.2f Spirit %.2f Int %.2f HealP 1 Crit %.2f Haste %.2f | %s\n", d, cands[best].name, bestHPS,
+				ep[proto.Stat_StatMP5], ep[proto.Stat_StatSpirit], ep[proto.Stat_StatIntellect], ep[proto.Stat_StatCritRating], ep[proto.Stat_StatHasteRating], prio)
 		}
 	}
 }
