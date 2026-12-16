@@ -1680,3 +1680,59 @@ func TestReplayGearCompare(t *testing.T) {
 		fmt.Printf("  %s vs %s: %+.1f HPS (%+.2f%%)\n", filepath.Base(gears[i]), filepath.Base(gears[0]), (totals[i]-totals[0])/total, 100*(totals[i]/totals[0]-1))
 	}
 }
+
+// Which resto talent to leave at 3/5 on the logged fights: Improved Healing Wave, Tidal Focus or Tidal Mastery.
+// SCRATCH_TIMELINES, SCRATCH_GEAR, SCRATCH_ITERS (default 2000), SCRATCH_WITH_DAMAGE as in TestReplayGearCompare.
+func TestReplayTalentCompare(t *testing.T) {
+	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
+	if len(paths) == 0 {
+		t.Fatal("set SCRATCH_TIMELINES")
+	}
+	sort.Strings(paths)
+	builds := []struct{ name, talents string }{
+		{"IHW 3/5", "-2552000100002-3530003315013151"},
+		{"Tidal Focus 3/5", "-2552000100002-5330003315013151"},
+		{"Tidal Mastery 3/5", "-2552000100002-5530003313013151"},
+	}
+	iters := int32(2000)
+	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
+		fmt.Sscanf(v, "%d", &iters)
+	}
+	var set map[string]float64
+	if os.Getenv("SCRATCH_WITH_DAMAGE") == "" {
+		set = map[string]float64{"Healer takes its hits": 0}
+	}
+	header := fmt.Sprintf("  %-44s %5s", "fight", "secs")
+	for _, b := range builds {
+		header += fmt.Sprintf(" %18s", b.name)
+	}
+	fmt.Println(header + "   (HPS, % against the first)")
+	totals := make([]float64, len(builds))
+	var total float64
+	for _, path := range paths {
+		hps := make([]float64, len(builds))
+		var d float64
+		var name string
+		for i, b := range builds {
+			req := replayFightFile(t, scratchRequest(t, b.talents, selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
+			d, name = req.Encounter.Duration, req.Encounter.Targets[0].HealingTimeline.Name
+			res := core.RunRaidSim(req)
+			if res.Error != nil {
+				t.Fatal(res.Error.Message)
+			}
+			hps[i] = res.RaidMetrics.Parties[0].Players[0].Hps.Avg
+			totals[i] += d * hps[i]
+		}
+		total += d
+		fmt.Printf("  %-44s %5.0f", filepath.Base(path)+" "+name, d)
+		for i := range builds {
+			fmt.Printf(" %8.1f %+6.2f%%", hps[i], 100*(hps[i]/hps[0]-1))
+		}
+		fmt.Println()
+	}
+	fmt.Printf("  %-44s %5.0f", "ALL, by length", total)
+	for i := range builds {
+		fmt.Printf(" %8.1f %+6.2f%%", totals[i]/total, 100*(totals[i]/totals[0]-1))
+	}
+	fmt.Println()
+}
