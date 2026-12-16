@@ -1708,6 +1708,10 @@ func TestReplayTalentCompare(t *testing.T) {
 	}
 	fmt.Println(header + "   (HPS, % against the first)")
 	totals := make([]float64, len(builds))
+	mana := make([]map[string]float64, len(builds)) // per 5 s times seconds, summed over the fights
+	for i := range mana {
+		mana[i] = map[string]float64{}
+	}
 	var total float64
 	for _, path := range paths {
 		hps := make([]float64, len(builds))
@@ -1716,12 +1720,12 @@ func TestReplayTalentCompare(t *testing.T) {
 		for i, b := range builds {
 			req := replayFightFile(t, scratchRequest(t, b.talents, selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
 			d, name = req.Encounter.Duration, req.Encounter.Targets[0].HealingTimeline.Name
-			res := core.RunRaidSim(req)
-			if res.Error != nil {
-				t.Fatal(res.Error.Message)
-			}
-			hps[i] = res.RaidMetrics.Parties[0].Players[0].Hps.Avg
+			res := scratchRun(t, req)
+			hps[i] = res.hps
 			totals[i] += d * hps[i]
+			for k, v := range res.mana {
+				mana[i][k] += d * v
+			}
 		}
 		total += d
 		fmt.Printf("  %-44s %5.0f", filepath.Base(path)+" "+name, d)
@@ -1735,4 +1739,38 @@ func TestReplayTalentCompare(t *testing.T) {
 		fmt.Printf(" %8.1f %+6.2f%%", totals[i]/total, 100*(totals[i]/totals[0]-1))
 	}
 	fmt.Println()
+
+	// Mana per 5 s over all the fights, by length; and the sources in detail.
+	fmt.Printf("\n  mana per 5 s %26s", "")
+	for _, b := range builds {
+		fmt.Printf(" %18s", b.name)
+	}
+	fmt.Println()
+	keys := map[string]bool{}
+	for i := range builds {
+		for k := range mana[i] {
+			keys[k] = true
+		}
+	}
+	sorted := make([]string, 0, len(keys))
+	for k := range keys {
+		sorted = append(sorted, k)
+	}
+	sort.Slice(sorted, func(a, b int) bool {
+		sa, sb := strings.HasPrefix(sorted[a], "src:"), strings.HasPrefix(sorted[b], "src:")
+		if sa != sb {
+			return !sa
+		}
+		return math.Abs(mana[0][sorted[a]]) > math.Abs(mana[0][sorted[b]])
+	})
+	for _, k := range sorted {
+		if math.Abs(mana[0][k]/total) < 0.05 && math.Abs(mana[len(builds)-1][k]/total) < 0.05 {
+			continue
+		}
+		fmt.Printf("  %-39s", strings.TrimPrefix(k, "src:"))
+		for i := range builds {
+			fmt.Printf(" %18.1f", mana[i][k]/total)
+		}
+		fmt.Println()
+	}
 }
