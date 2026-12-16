@@ -9,10 +9,12 @@ package restoration
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1472,6 +1474,10 @@ func TestReplayStatWeightsAllFights(t *testing.T) {
 	}
 	sort.Strings(paths)
 	build := "-2552000100002-3530003315013151"
+	iters := int32(3000)
+	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
+		fmt.Sscanf(v, "%d", &iters)
+	}
 	statList := []proto.Stat{proto.Stat_StatMP5, proto.Stat_StatSpirit, proto.Stat_StatIntellect, proto.Stat_StatHealingPower,
 		proto.Stat_StatCritRating, proto.Stat_StatHasteRating, proto.Stat_StatStamina, proto.Stat_StatArmor,
 		proto.Stat_StatFireResistance, proto.Stat_StatFrostResistance, proto.Stat_StatNatureResistance,
@@ -1495,7 +1501,7 @@ func TestReplayStatWeightsAllFights(t *testing.T) {
 	sum := map[proto.Stat]float64{}
 	var total float64
 	for _, path := range paths {
-		req := replayFightFile(t, scratchRequest(t, build, selfSave(t, 10622, "50%"), 0, 0, 3000), set, path)
+		req := replayFightFile(t, scratchRequest(t, build, selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
 		base := core.RunRaidSim(req)
 		if base.Error != nil {
 			t.Fatal(base.Error.Message)
@@ -1507,7 +1513,7 @@ func TestReplayStatWeightsAllFights(t *testing.T) {
 		}
 		res := core.StatWeights(&proto.StatWeightsRequest{
 			Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
-			SimOptions:   &proto.SimOptions{Iterations: 3000, RandomSeed: 101},
+			SimOptions:   &proto.SimOptions{Iterations: iters, RandomSeed: 101},
 			StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
 		})
 		if res.Error != nil {
@@ -1524,10 +1530,26 @@ func TestReplayStatWeightsAllFights(t *testing.T) {
 		fmt.Println(line)
 	}
 	line := fmt.Sprintf("  %-34s %5.0f %6s %6s", "ALL, by length", total, "", "")
+	ep := map[proto.Stat]float64{}
 	for _, s := range statList {
-		line += fmt.Sprintf(" %6.2f", sum[s]/sum[proto.Stat_StatHealingPower])
+		ep[s] = sum[s] / sum[proto.Stat_StatHealingPower]
+		line += fmt.Sprintf(" %6.2f", ep[s])
 	}
 	fmt.Println(line)
+
+	// The Pawn scale: crit per 1% (14 rating), as Forever items state it. Haste and Stamina are set by hand
+	// (PAWN_HASTE per 1%, PAWN_STAMINA), since the replays' haste is noise from the logged damage timing.
+	haste, stamina := "5", "0.5"
+	if v := os.Getenv("PAWN_HASTE"); v != "" {
+		haste = v
+	}
+	if v := os.Getenv("PAWN_STAMINA"); v != "" {
+		stamina = v
+	}
+	round := func(v float64) string { return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64) }
+	fmt.Printf("  PAWN ( Pawn: v1: \"Resto Shaman (sim, raid)\": Class=Shaman, Spec=3, Healing=1, SpellPower=1, Mp5=%s, Intellect=%s, Spirit=%s, SpellCritRating=%s, SpellHasteRating=%s, HasteRating=%s, Stamina=%s )\n",
+		round(ep[proto.Stat_StatMP5]), round(ep[proto.Stat_StatIntellect]), round(ep[proto.Stat_StatSpirit]),
+		round(ep[proto.Stat_StatCritRating]*core.CritRatingPerCritPercent), haste, haste, stamina)
 }
 
 // The preset with a line ahead of everything: spell on self below pct health.

@@ -139,7 +139,7 @@ func replace(tl *Timeline, healer string) bool {
 	return tl.Replaced != 0
 }
 
-// Every boss kill in the report the healer took part in, each to <folder>/<code>-<fight>.json.
+// Every boss kill in the report the healer took part in, each to <folder>/<code>-<fight>-<healer>.json.
 func exportKills(code, healer, folder string) {
 	token := accessToken()
 	api := pickAPI(token, code)
@@ -192,7 +192,8 @@ func exportKills(code, healer, folder string) {
 			continue
 		}
 		data, _ := json.MarshalIndent(tl, "", " ")
-		path := filepath.Join(folder, fmt.Sprintf("%s-%d.json", code, f.ID))
+		// The healer in the name too: one report can give a fight for each of its healers.
+		path := filepath.Join(folder, fmt.Sprintf("%s-%d-%s.json", code, f.ID, strings.ToLower(strings.Fields(healer)[0])))
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			fail(err.Error())
 		}
