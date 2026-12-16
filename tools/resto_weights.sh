@@ -14,6 +14,10 @@
 #       no damage unless --with-damage (then Stamina, armor and resistances are weighed too). The output is
 #       saved in results/ with the commit, settings and fight list, so a run can be compared or repeated.
 #       Without --gear the sim wears the Restoration P1 BiS preset.
+#   tools/resto_weights.sh update <character> [run options]
+#       gear, then run --gear, then writes the Pawn scale into the PawnSpec addon (PawnSpecSimWeights.lua):
+#       /reload in game and PawnSpec imports it as "Resto Shaman (sim, <name>)", picked for Restoration unless
+#       another scale is picked there. Save the gear with a /reload first.
 #   tools/resto_weights.sh compare --gear <character> <slot> <item id[:enchant]>... [--with-damage] [--iters N] [--only GLOB]
 #       Effective HPS of your gear as it is against the same gear with each item in that slot (head neck
 #       shoulder back chest wrist hands waist legs feet finger1 finger2 trinket1 trinket2 mainhand offhand
@@ -120,6 +124,41 @@ PY
 gear)
 	[[ $# -eq 1 ]] || { echo "usage: $0 gear <character>" >&2; exit 2; }
 	read_gear "$1"
+	;;
+update)
+	[[ $# -ge 1 ]] || { echo "usage: $0 update <character> [run options]" >&2; exit 2; }
+	char=$1
+	shift
+	read_gear "$char"
+	"$0" run --gear "$char" "$@"
+	result=$(ls -t "$results"/*.txt | grep -v -- -compare- | head -1)
+	addon="$wtf/../Interface/AddOns/PawnSpec"
+	[[ -d $addon ]] || { echo "no PawnSpec addon at $addon" >&2; exit 1; }
+	python3 -I - "$result" "$char" "$data/simweights.json" "$addon/PawnSpecSimWeights.lua" <<'PY'
+import json, os, re, sys, time
+result, char, store, lua = sys.argv[1:]
+text = open(result, encoding="utf-8").read()
+m = re.search(r"PAWN (\( Pawn: v1: .*\))", text)
+if not m:
+    sys.exit(f"no Pawn scale in {result}: did the run fail?")
+name = char.split("-")[0]
+scale = re.sub(r'"[^"]*"', f'"Resto Shaman (sim, {name})"', m.group(1), count=1)
+fights = len(re.findall(r"^#   ", text, re.M))
+damage = re.search(r"healer takes damage: (\w+)", text).group(1)
+entries = json.load(open(store)) if os.path.exists(store) else {}
+entries[char] = {"scale": scale, "spec": 3, "made": time.strftime("%Y-%m-%d %H:%M"),
+                 "note": f"{fights} fights, damage taken {damage}, {os.path.basename(result)}"}
+json.dump(entries, open(store, "w"), indent=1, ensure_ascii=False)
+q = lambda v: '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+out = ["-- Written by tools/resto_weights.sh update in wowsims-forever; edits here are overwritten.",
+       "-- [character] = { scale = Pawn scale tag, spec = Pawn spec id, made = when, note = what it was run on }",
+       "PawnSpecSimWeights = {"]
+for key, e in sorted(entries.items()):
+    out.append(f"    [{q(key)}] = {{ scale = {q(e['scale'])}, spec = {e['spec']}, made = {q(e['made'])}, note = {q(e['note'])} }},")
+out.append("}")
+open(lua, "w", encoding="utf-8").write("\n".join(out) + "\n")
+print(f"wrote {lua}:\n  {scale}\n/reload in game to import it")
+PY
 	;;
 compare)
 	damage=0 iters=1000 only='*.json' char='' slot='' picks=()
