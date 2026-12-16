@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs tools/resto_weights.sh auto <character> by itself whenever PawnSpec saves that character's data (every
 # /reload or logout); it sims only when the gear changed. At the lowest CPU and disk priority, so the game
-# never waits for it.
+# never waits for it. Also a weekly timer that refreshes the top fights (resto_weights.sh top), then runs auto, so
+# the weights follow the new fights.
 #
 #   tools/resto_weights-watch.sh install <character>    e.g. Selydah-Yheal
 #   tools/resto_weights-watch.sh remove <character>
@@ -48,17 +49,44 @@ Unit=resto-weights@$char.service
 [Install]
 WantedBy=default.target
 EOF
+	cat >"$units/resto-weights-top@.service" <<EOF
+[Unit]
+Description=Refresh the top resto shaman fights, then %i's sim weights
+
+[Service]
+Type=oneshot
+ExecStart=$repo/tools/resto_weights.sh top
+ExecStart=$repo/tools/resto_weights.sh auto %i
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/go/bin
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+CPUWeight=1
+IOWeight=1
+EOF
+	cat >"$units/resto-weights-top@$char.timer" <<EOF
+[Unit]
+Description=Weekly refresh of the top resto shaman fights for $char
+
+[Timer]
+OnCalendar=Tue 06:00
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+EOF
 	systemctl --user daemon-reload
-	systemctl --user enable --now "resto-weights@$char.path"
-	echo "watching $saved/PawnSpec.lua"
+	systemctl --user enable --now "resto-weights@$char.path" "resto-weights-top@$char.timer"
+	echo "watching $saved/PawnSpec.lua; top fights refreshed weekly"
 	;;
 remove)
-	systemctl --user disable --now "resto-weights@$char.path" || true
-	rm -f "$units/resto-weights@$char.path"
+	systemctl --user disable --now "resto-weights@$char.path" "resto-weights-top@$char.timer" || true
+	rm -f "$units/resto-weights@$char.path" "$units/resto-weights-top@$char.timer"
 	systemctl --user daemon-reload
 	;;
 status)
-	systemctl --user --no-pager status "resto-weights@$char.path" "resto-weights@$char.service" || true
+	systemctl --user --no-pager status "resto-weights@$char.path" "resto-weights@$char.service" "resto-weights-top@$char.timer" || true
 	;;
 *)
 	echo "unknown command $cmd" >&2

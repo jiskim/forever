@@ -5,6 +5,11 @@
 #       Exports every boss kill the healer was in and records the pair in sources.txt.
 #   tools/resto_weights.sh refresh
 #       Exports every report in sources.txt again (after a tool change, or on a new machine).
+#   tools/resto_weights.sh top [--per N] [--zones "ID ..."]
+#       The N (default 10) best Restoration Shaman kills by HPS on each boss of the Forever raids (Warcraft
+#       Logs rankings, one per fight), exported as fights/top-*.json. Run it again to refresh: new entries are
+#       exported, ones that left the top N are deleted, ones still in it are kept as they are.
+#       Zones default to Onyxia, Hyjal Summit and Barrow Deeps (3001 3002 3003).
 #   tools/resto_weights.sh list
 #       The sources and the fights on disk.
 #   tools/resto_weights.sh gear <character>
@@ -105,6 +110,88 @@ add)
 	if ! grep -qxF "$1"$'\t'"$2" "$sources"; then
 		printf '%s\t%s\n' "$1" "$2" >>"$sources"
 	fi
+	;;
+top)
+	per=10 zones="3001 3002 3003"
+	while [[ $# -gt 0 ]]; do
+		case $1 in
+		--per) per=$2; shift 2 ;;
+		--zones) zones=$2; shift 2 ;;
+		*) echo "unknown option $1" >&2; exit 2 ;;
+		esac
+	done
+	list=$(mktemp)
+	trap 'rm -f "$list"' EXIT
+	python3 -I - "$per" "$zones" >"$list" <<'PY'
+import base64, json, os, re, sys, urllib.request
+per, zones = int(sys.argv[1]), [int(z) for z in sys.argv[2].split()]
+kv = {}
+if os.environ.get("WCL_CLIENT_ID"):
+    kv = {k: os.environ[k] for k in ("WCL_CLIENT_ID", "WCL_CLIENT_SECRET")}
+else:
+    for line in open(os.path.expanduser("~/.config/warcraftlogs/credentials")):
+        k, _, v = line.strip().partition("=")
+        kv[k.strip()] = v.strip()
+auth = base64.b64encode(f"{kv['WCL_CLIENT_ID']}:{kv['WCL_CLIENT_SECRET']}".encode()).decode()
+req = urllib.request.Request("https://www.warcraftlogs.com/oauth/token", data=b"grant_type=client_credentials",
+                             headers={"Authorization": "Basic " + auth})
+token = json.load(urllib.request.urlopen(req))["access_token"]
+def q(query, variables):
+    req = urllib.request.Request("https://www.warcraftlogs.com/api/v2/client",
+                                 data=json.dumps({"query": query, "variables": variables}).encode(),
+                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    out = json.load(urllib.request.urlopen(req))
+    if "errors" in out:
+        sys.exit(f"Warcraft Logs: {out['errors']}")
+    return out["data"]
+slug = lambda t: re.sub(r"[^a-z0-9]+", "", t.lower())
+seen_enc = set()
+for zone in zones:
+    for enc in q("query($z:Int){worldData{zone(id:$z){encounters{id name}}}}", {"z": zone})["worldData"]["zone"]["encounters"]:
+        if enc["id"] in seen_enc:
+            continue
+        seen_enc.add(enc["id"])
+        picked, fights, page = 0, set(), 1
+        while picked < per:
+            r = q('query($e:Int,$p:Int){worldData{encounter(id:$e){characterRankings(className:"Shaman",specName:"Restoration",metric:hps,page:$p)}}}',
+                  {"e": enc["id"], "p": page})["worldData"]["encounter"]["characterRankings"]
+            for rank in r.get("rankings", []):
+                key = (rank["report"]["code"], rank["report"]["fightID"])
+                if key in fights:  # one entry per fight: two shamans of one kill would count it twice
+                    continue
+                fights.add(key)
+                picked += 1
+                # file name, report, fight, healer, boss, HPS
+                print(f"top-{slug(enc['name'])}-{key[0]}-{key[1]}-{slug(rank['name'].split()[0])}.json\t{key[0]}\t{key[1]}\t{rank['name']}\t{enc['name']}\t{rank['amount']:.0f}")
+                if picked == per:
+                    break
+            if not r.get("hasMorePages"):
+                break
+            page += 1
+        print(f"{enc['name']}: {picked} fights", file=sys.stderr)
+PY
+	[[ -s $list ]] || { echo "no rankings found" >&2; exit 1; }
+	# Ones that left the top: deleted. New ones: exported.
+	for old in "$fights"/top-*.json; do
+		[[ -e $old ]] || continue
+		cut -f1 "$list" | grep -qxF "$(basename "$old")" || { echo "dropped $(basename "$old")"; rm -f "$old"; }
+	done
+	bin=$(mktemp -d)
+	(cd "$repo" && go build -o "$bin/wcl_timeline" ./tools/wcl_timeline)
+	added=0 failed=0
+	while IFS=$'\t' read -r file code fight name boss hps; do
+		[[ -e $fights/$file ]] && continue
+		if "$bin/wcl_timeline" -fight "$fight" -healer "$name" -o "$fights/$file" "$code" >/dev/null 2>"$bin/err"; then
+			echo "added $file ($boss, $name, $hps HPS)"
+			added=$((added + 1))
+		else
+			echo "skipped $file: $(tail -1 "$bin/err")" >&2
+			rm -f "$fights/$file"
+			failed=$((failed + 1))
+		fi
+	done <"$list"
+	rm -rf "$bin"
+	echo "top fights: $(ls "$fights"/top-*.json 2>/dev/null | wc -l) on disk, $added added, $failed skipped"
 	;;
 refresh)
 	while IFS=$'\t' read -r report healer; do
