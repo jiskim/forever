@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1812,5 +1813,123 @@ func TestReplayTalentCompare(t *testing.T) {
 			fmt.Printf(" %18.1f", mana[i][k]/total)
 		}
 		fmt.Println()
+	}
+}
+
+// What each consumable is worth on the logged fights: the user's set with one taken out, or one swapped for
+// another, as HPS and as the healing power that gives the same HPS. The set: Flask of Distilled Wisdom, Major Mana
+// Potion, Demonic Rune, Elixir of Sages, Greater Mageblood Elixir, Greater Cleric's Elixir, Bat Hachee and Brilliant
+// Mana Oil. The sim has no Brilliant Mana Oil, so its Forever tooltip (15 mana per 5 s, 30 healing) goes in as bonus
+// stats. Elixirs of one group (Sages, Owl, Grizzly) do not stack: the sim keeps the first.
+// SCRATCH_TIMELINES, SCRATCH_GEAR, SCRATCH_ITERS (default 1000), SCRATCH_PARALLEL fights at once (default CPUs).
+func TestReplayConsumables(t *testing.T) {
+	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
+	if len(paths) == 0 {
+		t.Fatal("set SCRATCH_TIMELINES")
+	}
+	sort.Strings(paths)
+	iters := int32(1000)
+	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
+		fmt.Sscanf(v, "%d", &iters)
+	}
+	parallel := runtime.NumCPU()
+	if v := os.Getenv("SCRATCH_PARALLEL"); v != "" {
+		fmt.Sscanf(v, "%d", &parallel)
+	}
+	const (
+		sages, mageblood, cleric, owl, cunning = 250338, 250341, 250333, 250337, 250328
+		batHachee, sunnyTea                    = 250067, 249869
+	)
+	type setup struct {
+		c   *proto.ConsumesSpec
+		oil bool
+	}
+	full := func() *setup {
+		return &setup{c: &proto.ConsumesSpec{FlaskId: 13511, ResourcePotId: 13444, ConjuredId: 12662,
+			ElixirIds: []int32{sages, mageblood, cleric}, FoodId: batHachee}, oil: true}
+	}
+	swapElixir := func(from, to int32) func(*setup) {
+		return func(s *setup) {
+			var keep []int32
+			for _, e := range s.c.ElixirIds {
+				if e == from {
+					e = to
+				}
+				if e != 0 {
+					keep = append(keep, e)
+				}
+			}
+			s.c.ElixirIds = keep
+		}
+	}
+	type variant struct {
+		name   string
+		change func(*setup)
+		heal   float64
+	}
+	variants := []variant{
+		{"your set", nil, 0},
+		{"+50 healing power (to compare)", nil, 50},
+		{"nothing at all", func(s *setup) { s.c, s.oil = &proto.ConsumesSpec{}, false }, 0},
+		{"without Flask of Distilled Wisdom", func(s *setup) { s.c.FlaskId = 0 }, 0},
+		{"without Major Mana Potion", func(s *setup) { s.c.ResourcePotId = 0 }, 0},
+		{"without Demonic Rune", func(s *setup) { s.c.ConjuredId = 0 }, 0},
+		{"without Brilliant Mana Oil", func(s *setup) { s.oil = false }, 0},
+		{"without Elixir of Sages", swapElixir(sages, 0), 0},
+		{"without Greater Mageblood Elixir", swapElixir(mageblood, 0), 0},
+		{"without Greater Cleric's Elixir", swapElixir(cleric, 0), 0},
+		{"without Bat Hachee (food)", func(s *setup) { s.c.FoodId = 0 }, 0},
+		{"Elixir of the Owl for Sages", swapElixir(sages, owl), 0},
+		{"Elixir of Cunning for Sages", swapElixir(sages, cunning), 0},
+		{"Sunny Tea for Bat Hachee", func(s *setup) { s.c.FoodId = sunnyTea }, 0},
+	}
+	set := map[string]float64{"Healer takes its hits": 0}
+	hps := make([]float64, len(variants))
+	var total float64
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failure string
+	slots := make(chan struct{}, max(1, parallel))
+	for _, path := range paths {
+		for i, v := range variants {
+			req := replayFightFile(t, scratchRequest(t, "-2552000100002-3530003315013151", selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
+			player := req.Raid.Parties[0].Players[0]
+			s := full()
+			if v.change != nil {
+				v.change(s)
+			}
+			player.Consumables = s.c
+			player.BonusStats.Stats[proto.Stat_StatHealingPower] += v.heal
+			if s.oil {
+				player.BonusStats.Stats[proto.Stat_StatMP5] += 15
+				player.BonusStats.Stats[proto.Stat_StatHealingPower] += 30
+			}
+			if i == 0 {
+				total += req.Encounter.Duration
+			}
+			slots <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer func() { <-slots; wg.Done() }()
+				res := core.RunRaidSim(req)
+				mu.Lock()
+				defer mu.Unlock()
+				if res.Error != nil {
+					failure = res.Error.Message
+					return
+				}
+				hps[i] += req.Encounter.Duration * res.RaidMetrics.Parties[0].Players[0].Hps.Avg
+			}()
+		}
+	}
+	wg.Wait()
+	if failure != "" {
+		t.Fatal(failure)
+	}
+	perHeal := (hps[1] - hps[0]) / total / 50
+	fmt.Printf("  %d fights, %.0f s; 1 healing power = %.3f HPS\n", len(paths), total, perHeal)
+	fmt.Printf("  %-36s %8s %9s %22s\n", "", "HPS", "change", "as healing power")
+	for i, v := range variants {
+		fmt.Printf("  %-36s %8.1f %+8.2f%% %22.0f\n", v.name, hps[i]/total, 100*(hps[i]/hps[0]-1), (hps[i]-hps[0])/total/perHeal)
 	}
 }
