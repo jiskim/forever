@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1500,34 +1501,65 @@ func TestReplayStatWeightsAllFights(t *testing.T) {
 	fmt.Println(header)
 	sum := map[proto.Stat]float64{}
 	var total float64
-	for _, path := range paths {
-		req := replayFightFile(t, scratchRequest(t, build, selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
-		base := core.RunRaidSim(req)
-		if base.Error != nil {
-			t.Fatal(base.Error.Message)
-		}
-		// A fight the shaman nearly always dies in has weights of noise: listed, left out of the total.
-		if death := base.RaidMetrics.Parties[0].Players[0].ChanceOfDeath; death > 0.9 {
-			fmt.Printf("  %-34s left out: chance of death %.0f%%\n", filepath.Base(path), 100*death)
-			continue
-		}
-		res := core.StatWeights(&proto.StatWeightsRequest{
-			Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
-			SimOptions:   &proto.SimOptions{Iterations: iters, RandomSeed: 101},
-			StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
-		})
-		if res.Error != nil {
-			t.Fatal(res.Error.Message)
-		}
-		d := req.Encounter.Duration
-		total += d
-		p := base.RaidMetrics.Parties[0].Players[0]
-		line := fmt.Sprintf("  %-34s %5.0f %5.1f%% %6.0f", filepath.Base(path)+" "+req.Encounter.Targets[0].HealingTimeline.Name, d, 100*p.ChanceOfDeath, p.Hps.Avg)
-		for _, s := range statList {
-			sum[s] += d * res.Hps.Weights.Stats[s]
-			line += fmt.Sprintf(" %6.2f", res.Hps.EpValues.Stats[s])
-		}
-		fmt.Println(line)
+	// SCRATCH_PARALLEL fights at once (default 2): one fight's stat weights keep only about 7 threads busy.
+	// Lines print as fights finish; the totals do not depend on the order.
+	parallel := 2
+	if v := os.Getenv("SCRATCH_PARALLEL"); v != "" {
+		fmt.Sscanf(v, "%d", &parallel)
+	}
+	reqs := make([]*proto.RaidSimRequest, len(paths))
+	for i, path := range paths {
+		reqs[i] = replayFightFile(t, scratchRequest(t, build, selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failure string
+	slots := make(chan struct{}, max(1, parallel))
+	for i, path := range paths {
+		req := reqs[i]
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			base := core.RunRaidSim(req)
+			if base.Error != nil {
+				mu.Lock()
+				failure = base.Error.Message
+				mu.Unlock()
+				return
+			}
+			// A fight the shaman nearly always dies in has weights of noise: listed, left out of the total.
+			if death := base.RaidMetrics.Parties[0].Players[0].ChanceOfDeath; death > 0.9 {
+				mu.Lock()
+				fmt.Printf("  %-34s left out: chance of death %.0f%%\n", filepath.Base(path), 100*death)
+				mu.Unlock()
+				return
+			}
+			res := core.StatWeights(&proto.StatWeightsRequest{
+				Player: req.Raid.Parties[0].Players[0], Raid: req.Raid, RaidBuffs: req.Raid.Buffs, Encounter: req.Encounter,
+				SimOptions:   &proto.SimOptions{Iterations: iters, RandomSeed: 101},
+				StatsToWeigh: statList, EpReferenceStat: proto.Stat_StatHealingPower, HpsReferenceStat: proto.Stat_StatHealingPower,
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if res.Error != nil {
+				failure = res.Error.Message
+				return
+			}
+			d := req.Encounter.Duration
+			total += d
+			p := base.RaidMetrics.Parties[0].Players[0]
+			line := fmt.Sprintf("  %-34s %5.0f %5.1f%% %6.0f", filepath.Base(path)+" "+req.Encounter.Targets[0].HealingTimeline.Name, d, 100*p.ChanceOfDeath, p.Hps.Avg)
+			for _, s := range statList {
+				sum[s] += d * res.Hps.Weights.Stats[s]
+				line += fmt.Sprintf(" %6.2f", res.Hps.EpValues.Stats[s])
+			}
+			fmt.Println(line)
+		}()
+	}
+	wg.Wait()
+	if failure != "" {
+		t.Fatal(failure)
 	}
 	line := fmt.Sprintf("  %-34s %5.0f %6s %6s", "ALL, by length", total, "", "")
 	ep := map[proto.Stat]float64{}
