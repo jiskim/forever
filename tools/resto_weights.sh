@@ -7,13 +7,21 @@
 #       Exports every report in sources.txt again (after a tool change, or on a new machine).
 #   tools/resto_weights.sh list
 #       The sources and the fights on disk.
-#   tools/resto_weights.sh run [--with-damage] [--iters N] [--only GLOB]
+#   tools/resto_weights.sh gear <character>
+#       Reads the gear PawnSpec saved in game (on /reload or logout) into gear/<character>.gear.json.
+#   tools/resto_weights.sh run [--gear <character>] [--with-damage] [--iters N] [--only GLOB]
 #       Stat weights on every exported fight, combined by fight length, and a Pawn scale. The healer takes
 #       no damage unless --with-damage (then Stamina, armor and resistances are weighed too). The output is
 #       saved in results/ with the commit, settings and fight list, so a run can be compared or repeated.
+#       Without --gear the sim wears the Restoration P1 BiS preset.
+#   tools/resto_weights.sh compare --gear <character> <slot> <item id[:enchant]>... [--with-damage] [--iters N] [--only GLOB]
+#       Effective HPS of your gear as it is against the same gear with each item in that slot (head neck
+#       shoulder back chest wrist hands waist legs feet finger1 finger2 trinket1 trinket2 mainhand offhand
+#       ranged), over every fight. An item keeps the enchant you have on that slot unless one is given (:0 none).
 #
 # Data lives in $RESTO_WEIGHTS_DIR (default ~/.local/share/wowsims-forever/replays): sources.txt, fights/,
-# results/. Warcraft Logs credentials: ~/.config/warcraftlogs/credentials (see tools/wcl_timeline).
+# gear/, results/. Warcraft Logs credentials: ~/.config/warcraftlogs/credentials (see tools/wcl_timeline).
+# The game's WTF folder: $WOW_WTF (default the Forever install under ~/.../battlenet).
 # Haste and Stamina in the Pawn scale are set by hand: PAWN_HASTE (per 1%, default 5), PAWN_STAMINA (0.5).
 set -euo pipefail
 
@@ -22,11 +30,62 @@ data=${RESTO_WEIGHTS_DIR:-$HOME/.local/share/wowsims-forever/replays}
 sources=$data/sources.txt
 fights=$data/fights
 results=$data/results
-mkdir -p "$fights" "$results"
+gears=$data/gear
+wtf=${WOW_WTF:-/mnt/data_ssd/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_/WTF}
+mkdir -p "$fights" "$results" "$gears"
 touch "$sources"
 
 export_report() { # <report> <healer>
 	(cd "$repo" && go run ./tools/wcl_timeline -healer "$2" -kills "$fights" "$1")
+}
+
+# gear/<character>.gear.json from PawnSpec's SavedVariables: item, enchant and random suffix by sim slot.
+read_gear() { # <character>
+	local sv
+	sv=$(find "$wtf/Account" -ipath "*/$1/SavedVariables/PawnSpec.lua" 2>/dev/null | head -1)
+	[[ -n $sv ]] || { echo "no PawnSpec data for '$1' under $wtf (log in with PawnSpec, then /reload)" >&2; exit 1; }
+	python3 -I - "$sv" "$gears/$1.gear.json" "$repo/assets/database/db.json" <<'PY'
+import json, re, sys
+sv, out, db = sys.argv[1:]
+text = open(sv, encoding="utf-8").read()
+m = re.search(r'\["gear"\] = \{(.*?)\n\},?\n', text, re.S)
+if not m:
+    sys.exit("PawnSpec has no gear saved yet: /reload in game (or /pspec gear, then /reload)")
+block = m.group(1)
+links, n = {}, 0
+for key, link, idx in re.findall(r'(?:\[(\d+)\] = )?"([^"\n]*?\|Hitem:[^"\n]*)",?(?: -- \[(\d+)\])?', block):
+    n += 1
+    links[int(key or idx or n)] = link
+# The game's inventory slots, in the sim's order (shirt and tabard left out).
+order = [1, 2, 3, 15, 5, 9, 10, 6, 7, 8, 11, 12, 13, 14, 16, 17, 18]
+dbj = json.load(open(db))
+names = {i["id"]: i.get("name", "?") for i in dbj["items"]}
+enchants = {e.get("effectId") for e in dbj["enchants"]}
+items = []
+for slot in order:
+    link = links.get(slot)
+    if not link:
+        items.append({})
+        continue
+    f = re.search(r"Hitem:([^|]*)", link).group(1).split(":")
+    num = lambda i: int(f[i]) if i < len(f) and f[i].lstrip("-").isdigit() else 0
+    item = {"id": num(0)}
+    if num(1):
+        item["enchant"] = num(1)
+    if num(6):
+        item["randomSuffix"] = abs(num(6))
+    if item["id"] not in names:
+        print(f"  warning: item {item['id']} (slot {slot}) is not in the sim's database: left empty", file=sys.stderr)
+        items.append({})
+        continue
+    if item.get("enchant") and item["enchant"] not in enchants:
+        print(f"  warning: enchant {item.pop('enchant')} on {names[item['id']]} is not in the sim's database: left off", file=sys.stderr)
+    items.append(item)
+    print(f"  {slot:2} {names.get(item['id'], '?'):40} {item}", file=sys.stderr)
+when = re.search(r'\["time"\] = (\d+)', block)
+json.dump({"items": items}, open(out, "w"), indent=1)
+print(f"saved {out}" + (f" (recorded in game at unix time {when.group(1)})" if when else ""), file=sys.stderr)
+PY
 }
 
 cmd=${1:-}
@@ -58,10 +117,71 @@ for path in sys.argv[1:]:
     print(f"  {os.path.basename(path):40} {d['name'][:30]:30} {d['duration']:4.0f}s  {len(d['players']):2} players  healer {healer}")
 PY
 	;;
-run)
-	damage=0 iters=3000 only='*.json'
+gear)
+	[[ $# -eq 1 ]] || { echo "usage: $0 gear <character>" >&2; exit 2; }
+	read_gear "$1"
+	;;
+compare)
+	damage=0 iters=1000 only='*.json' char='' slot='' picks=()
 	while [[ $# -gt 0 ]]; do
 		case $1 in
+		--with-damage) damage=1 ;;
+		--iters) iters=$2; shift ;;
+		--only) only=$2; shift ;;
+		--gear) char=$2; shift ;;
+		*) if [[ -z $slot ]]; then slot=$1; else picks+=("$1"); fi ;;
+		esac
+		shift
+	done
+	[[ -n $char && -n $slot && ${#picks[@]} -gt 0 ]] || { echo "usage: $0 compare --gear <character> <slot> <item id[:enchant]>..." >&2; exit 2; }
+	[[ -f $gears/$char.gear.json ]] || read_gear "$char"
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	cp "$gears/$char.gear.json" "$tmp/worn.gear.json"
+	list="$tmp/worn"
+	for pick in "${picks[@]}"; do
+		python3 -I - "$gears/$char.gear.json" "$slot" "$pick" "$tmp/$slot-${pick%%:*}.gear.json" "$repo/assets/database/db.json" <<'PY' || exit 1
+import json, sys
+src, slot, pick, out, db = sys.argv[1:]
+slots = "head neck shoulder back chest wrist hands waist legs feet finger1 finger2 trinket1 trinket2 mainhand offhand ranged".split()
+if slot not in slots:
+    sys.exit(f"unknown slot {slot}; one of: {' '.join(slots)}")
+gear = json.load(open(src))
+i = slots.index(slot)
+old = gear["items"][i]
+item_id, _, enchant = pick.partition(":")
+new = {"id": int(item_id)}
+ench = int(enchant) if enchant else old.get("enchant", 0)
+if ench:
+    new["enchant"] = ench
+gear["items"][i] = new
+names = {it["id"]: it.get("name", "?") for it in json.load(open(db))["items"]}
+if new["id"] not in names:
+    sys.exit(f"item {new['id']} is not in the sim's database")
+print(f"  {slot}: {names.get(old.get('id'), 'empty')} -> {names[new['id']]} {new}", file=sys.stderr)
+json.dump(gear, open(out, "w"), indent=1)
+PY
+		list+=",$tmp/$slot-${pick%%:*}"
+	done
+	out=$results/$(date +%Y-%m-%d_%H%M%S)-compare-$slot.txt
+	{
+		echo "# gear compare, $(date -Iseconds), $char, slot $slot: ${picks[*]}"
+		echo "# commit $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet || echo ' (uncommitted changes)')"
+		echo "# healer takes damage: $([[ $damage == 1 ]] && echo yes || echo no), iterations $iters, seed 101"
+		echo "# gear: $(sha256sum "$gears/$char.gear.json" | cut -c1-12)"
+	} >"$out"
+	env=(SCRATCH_TIMELINES="$fights/$only" SCRATCH_ITERS="$iters" SCRATCH_GEARS="$list")
+	[[ $damage == 1 ]] && env+=(SCRATCH_WITH_DAMAGE=1)
+	(cd "$repo" && env "${env[@]}" go test -tags=with_db,scratch ./sim/shaman/restoration \
+		-run 'TestReplayGearCompare$' -v -count=1 -timeout 600m) 2>&1 |
+		grep -E '^  |FAIL|panic|_test.go' | tee -a "$out"
+	echo "saved: $out"
+	;;
+run)
+	damage=0 iters=3000 only='*.json' char=''
+	while [[ $# -gt 0 ]]; do
+		case $1 in
+		--gear) char=$2; shift ;;
 		--with-damage) damage=1 ;;
 		--iters) iters=$2; shift ;;
 		--only) only=$2; shift ;;
@@ -70,17 +190,20 @@ run)
 		shift
 	done
 	compgen -G "$fights/$only" >/dev/null || { echo "no fights match $fights/$only; add some first" >&2; exit 1; }
+	if [[ -n $char && ! -f $gears/$char.gear.json ]]; then read_gear "$char"; fi
 	out=$results/$(date +%Y-%m-%d_%H%M%S).txt
 	{
 		echo "# resto stat weights, $(date -Iseconds)"
 		echo "# commit $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet || echo ' (uncommitted changes)')"
 		echo "# healer takes damage: $([[ $damage == 1 ]] && echo yes || echo no), iterations $iters, seed 101," \
 			"PAWN_HASTE=${PAWN_HASTE:-5} PAWN_STAMINA=${PAWN_STAMINA:-0.5}"
+		echo "# gear: ${char:-Restoration P1 BiS preset}$([[ -n $char ]] && echo " $(sha256sum "$gears/$char.gear.json" | cut -c1-12)")"
 		echo "# fights:"
 		for f in "$fights"/$only; do echo "#   $(basename "$f") $(sha256sum "$f" | cut -c1-12)"; done
 	} >"$out"
 	env=(SCRATCH_TIMELINES="$fights/$only" SCRATCH_ITERS="$iters")
 	[[ $damage == 1 ]] || env+=(SCRATCH_NO_HEALER_HITS=1)
+	[[ -n $char ]] && env+=(SCRATCH_GEAR="$gears/$char")
 	(cd "$repo" && env "${env[@]}" go test -tags=with_db,scratch ./sim/shaman/restoration \
 		-run 'TestReplayStatWeightsAllFights$' -v -count=1 -timeout 600m) 2>&1 |
 		grep -E '^  |FAIL|panic|_test.go' | tee -a "$out"

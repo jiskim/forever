@@ -1621,3 +1621,62 @@ func TestReplayDeathTimes(t *testing.T) {
 	}
 	fmt.Println("  deaths at:", strings.Join(times, " "))
 }
+
+// Effective HPS of each gear in SCRATCH_GEARS (comma-separated <dir>/<name> of .gear.json or .gear.siml files) on
+// every timeline matching SCRATCH_TIMELINES, and over all of them by length. The shaman takes no damage unless
+// SCRATCH_WITH_DAMAGE is set.
+func TestReplayGearCompare(t *testing.T) {
+	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
+	sort.Strings(paths)
+	gears := strings.Split(os.Getenv("SCRATCH_GEARS"), ",")
+	if len(paths) == 0 || gears[0] == "" {
+		t.Fatal("set SCRATCH_TIMELINES and SCRATCH_GEARS")
+	}
+	iters := int32(1000)
+	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
+		fmt.Sscanf(v, "%d", &iters)
+	}
+	var set map[string]float64
+	if os.Getenv("SCRATCH_WITH_DAMAGE") == "" {
+		set = map[string]float64{"Healer takes its hits": 0}
+	}
+	header := fmt.Sprintf("  %-44s %5s", "fight", "secs")
+	for _, g := range gears {
+		header += fmt.Sprintf(" %22s", filepath.Base(g))
+	}
+	fmt.Println(header)
+	totals := make([]float64, len(gears))
+	deaths := make([]float64, len(gears))
+	var total float64
+	for _, path := range paths {
+		var line string
+		var d float64
+		for i, g := range gears {
+			os.Setenv("SCRATCH_GEAR", g)
+			req := replayFightFile(t, scratchRequest(t, "-2552000100002-3530003315013151", selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
+			d = req.Encounter.Duration
+			if i == 0 {
+				line = fmt.Sprintf("  %-44s %5.0f", filepath.Base(path)+" "+req.Encounter.Targets[0].HealingTimeline.Name, d)
+			}
+			res := core.RunRaidSim(req)
+			if res.Error != nil {
+				t.Fatal(res.Error.Message)
+			}
+			p := res.RaidMetrics.Parties[0].Players[0]
+			totals[i] += d * p.Hps.Avg
+			deaths[i] += d * p.ChanceOfDeath
+			line += fmt.Sprintf(" %10.1f HPS %5.1f%%☠", p.Hps.Avg, 100*p.ChanceOfDeath)
+		}
+		total += d
+		fmt.Println(line)
+	}
+	os.Unsetenv("SCRATCH_GEAR")
+	line := fmt.Sprintf("  %-44s %5.0f", "ALL, by length", total)
+	for i := range gears {
+		line += fmt.Sprintf(" %10.1f HPS %5.1f%%☠", totals[i]/total, 100*deaths[i]/total)
+	}
+	fmt.Println(line)
+	for i := 1; i < len(gears); i++ {
+		fmt.Printf("  %s vs %s: %+.1f HPS (%+.2f%%)\n", filepath.Base(gears[i]), filepath.Base(gears[0]), (totals[i]-totals[0])/total, 100*(totals[i]/totals[0]-1))
+	}
+}
