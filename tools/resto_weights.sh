@@ -261,11 +261,35 @@ auto)
 		echo "gear and fights unchanged since the last auto run: nothing to do"
 		exit 0
 	fi
-	notify() { command -v notify-send >/dev/null && notify-send -a "resto weights" "$1" "$2" || true; }
-	notify "Sim started" "New gear for $char: working out stat weights (a few minutes, low priority)."
-	if "$0" update "$char" --iters "${AUTO_ITERS:-1000}"; then
+	# One notification, replaced as the run goes: percent of the fights' seconds done, and time left.
+	nid=0
+	notify() { # <title> <body> [percent]
+		command -v notify-send >/dev/null || return 0
+		local args=(-a "resto weights" -p -r "$nid")
+		[[ -n ${3:-} ]] && args+=(-h "int:value:$3")
+		nid=$(notify-send "${args[@]}" "$1" "$2" 2>/dev/null) || nid=0
+	}
+	total=$(python3 -I -c 'import json,sys; print(int(sum(json.load(open(f))["duration"] for f in sys.argv[1:])))' "$fights"/*.json)
+	count=$(ls "$fights"/*.json | wc -l)
+	notify "Sim started: 0%" "$count fights for $char, low priority." 0
+	start=$(date +%s) done=0 n=0
+	status=$data/auto-$char.status
+	set +o pipefail
+	"$0" update "$char" --iters "${AUTO_ITERS:-1000}" 2>&1 | tee "$status" | while IFS= read -r line; do
+		echo "$line"
+		# A fight line of the run: "  <file>.json <boss> <secs> ..." or "  <file>.json left out: ...".
+		[[ $line =~ ^\ \ ([^ ]+\.json)\  ]] || continue
+		secs=$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["duration"]))' "$fights/${BASH_REMATCH[1]}" 2>/dev/null || echo 0)
+		done=$((done + secs)) n=$((n + 1))
+		pct=$((100 * done / total))
+		el=$(($(date +%s) - start))
+		left=$((el * (total - done) / (done > 0 ? done : 1) / 60))
+		notify "Sim running: $pct%" "$n of $count fights, about $left min left." "$pct"
+	done
+	set -o pipefail
+	if grep -q "^wrote " "$status"; then
 		echo "$hash" >"$last"
-		notify "Sim weights ready" "/reload (or Load new weights in PawnSpec) to update your Pawn scale."
+		notify "Sim weights ready: 100%" "/reload (or Load new weights in PawnSpec) to update your Pawn scale." 100
 	else
 		notify "Sim failed" "See: journalctl --user -u resto-weights@$char"
 		exit 1
