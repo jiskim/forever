@@ -1817,7 +1817,7 @@ func TestReplayTalentCompare(t *testing.T) {
 }
 
 // What each consumable is worth on the logged fights: the user's set with one taken out, or one swapped for
-// another, as HPS and as the healing power that gives the same HPS. The set: Flask of Distilled Wisdom, Major Mana
+// another, as total healing over all the fights and as the healing power that gives the same healing. The set: Flask of Distilled Wisdom, Major Mana
 // Potion, Demonic Rune, Elixir of Sages, Greater Mageblood Elixir, Greater Cleric's Elixir, Bat Hachee and Brilliant
 // Mana Oil. The sim has no Brilliant Mana Oil, so its Forever tooltip (15 mana per 5 s, 30 healing) goes in as bonus
 // stats. Elixirs of one group (Sages, Owl, Grizzly) do not stack: the sim keeps the first.
@@ -1928,8 +1928,9 @@ func TestReplayConsumables(t *testing.T) {
 	}
 	perHeal := (hps[1] - hps[0]) / total / 50
 	fmt.Printf("  %d fights, %.0f s; 1 healing power = %.3f HPS\n", len(paths), total, perHeal)
-	fmt.Printf("  %-36s %8s %9s %22s\n", "", "HPS", "change", "as healing power")
+	// hps[i] is the healing summed over the fights: HPS times each fight's length.
+	fmt.Printf("  %-36s %14s %9s %13s %18s\n", "", "total healing", "change", "difference", "as healing power")
 	for i, v := range variants {
-		fmt.Printf("  %-36s %8.1f %+8.2f%% %22.0f\n", v.name, hps[i]/total, 100*(hps[i]/hps[0]-1), (hps[i]-hps[0])/total/perHeal)
+		fmt.Printf("  %-36s %14.0f %+8.2f%% %+13.0f %18.0f\n", v.name, hps[i], 100*(hps[i]/hps[0]-1), hps[i]-hps[0], (hps[i]-hps[0])/total/perHeal)
 	}
 }
