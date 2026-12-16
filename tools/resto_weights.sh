@@ -18,6 +18,9 @@
 #       gear, then run --gear, then writes the Pawn scale into the PawnSpec addon (PawnSpecSimWeights.lua):
 #       /reload in game and PawnSpec imports it as "Resto Shaman (sim, <name>)", picked for Restoration unless
 #       another scale is picked there. Save the gear with a /reload first.
+#   tools/resto_weights.sh auto <character>
+#       For a watcher (tools/resto_weights-watch.sh installs one): update, but only when the saved gear changed
+#       since the last auto run, with AUTO_ITERS iterations (default 1000), and a desktop notification at the end.
 #   tools/resto_weights.sh compare --gear <character> <slot> <item id[:enchant]>... [--with-damage] [--iters N] [--only GLOB]
 #       Effective HPS of your gear as it is against the same gear with each item in that slot (head neck
 #       shoulder back chest wrist hands waist legs feet finger1 finger2 trinket1 trinket2 mainhand offhand
@@ -159,6 +162,26 @@ out.append("}")
 open(lua, "w", encoding="utf-8").write("\n".join(out) + "\n")
 print(f"wrote {lua}:\n  {scale}\n/reload in game to import it")
 PY
+	;;
+auto)
+	[[ $# -eq 1 ]] || { echo "usage: $0 auto <character>" >&2; exit 2; }
+	char=$1
+	read_gear "$char"
+	hash=$(sha256sum "$gears/$char.gear.json" | cut -c1-64)
+	last=$data/auto-$char.last
+	if [[ -f $last && $(cat "$last") == "$hash" ]]; then
+		echo "gear unchanged since the last auto run: nothing to do"
+		exit 0
+	fi
+	notify() { command -v notify-send >/dev/null && notify-send -a "resto weights" "$1" "$2" || true; }
+	notify "Sim started" "New gear for $char: working out stat weights (a few minutes, low priority)."
+	if "$0" update "$char" --iters "${AUTO_ITERS:-1000}"; then
+		echo "$hash" >"$last"
+		notify "Sim weights ready" "/reload (or Load new weights in PawnSpec) to update your Pawn scale."
+	else
+		notify "Sim failed" "See: journalctl --user -u resto-weights@$char"
+		exit 1
+	fi
 	;;
 compare)
 	damage=0 iters=1000 only='*.json' char='' slot='' picks=()
