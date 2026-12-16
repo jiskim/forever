@@ -19,8 +19,8 @@
 #       /reload in game and PawnSpec imports it as "Resto Shaman (sim, <name>)", picked for Restoration unless
 #       another scale is picked there. Save the gear with a /reload first.
 #   tools/resto_weights.sh auto <character>
-#       For a watcher (tools/resto_weights-watch.sh installs one): update, but only when the saved gear changed
-#       since the last auto run, with AUTO_ITERS iterations (default 1000), and a desktop notification at the end.
+#       For a watcher (tools/resto_weights-watch.sh installs one): update, but only when the saved gear or the
+#       fights changed since the last auto run, with AUTO_ITERS iterations (default 1000), and a desktop notification at the end.
 #   tools/resto_weights.sh compare --gear <character> <slot> <item id[:enchant]>... [--with-damage] [--iters N] [--only GLOB]
 #       Effective HPS of your gear as it is against the same gear with each item in that slot (head neck
 #       shoulder back chest wrist hands waist legs feet finger1 finger2 trinket1 trinket2 mainhand offhand
@@ -167,10 +167,11 @@ auto)
 	[[ $# -eq 1 ]] || { echo "usage: $0 auto <character>" >&2; exit 2; }
 	char=$1
 	read_gear "$char"
-	hash=$(sha256sum "$gears/$char.gear.json" | cut -c1-64)
+	# The gear and the fights: new gear or newly added fights both call for a run.
+	hash=$(cat "$gears/$char.gear.json" "$fights"/*.json | sha256sum | cut -c1-64)
 	last=$data/auto-$char.last
 	if [[ -f $last && $(cat "$last") == "$hash" ]]; then
-		echo "gear unchanged since the last auto run: nothing to do"
+		echo "gear and fights unchanged since the last auto run: nothing to do"
 		exit 0
 	fi
 	notify() { command -v notify-send >/dev/null && notify-send -a "resto weights" "$1" "$2" || true; }
