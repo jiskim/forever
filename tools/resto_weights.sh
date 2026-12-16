@@ -5,10 +5,11 @@
 #       Exports every boss kill the healer was in and records the pair in sources.txt.
 #   tools/resto_weights.sh refresh
 #       Exports every report in sources.txt again (after a tool change, or on a new machine).
-#   tools/resto_weights.sh top [--per N] [--zones "ID ..."]
-#       The N (default 10) best Restoration Shaman kills by HPS on each boss of the Forever raids (Warcraft
-#       Logs rankings, one per fight), exported as fights/top-*.json. Run it again to refresh: new entries are
-#       exported, ones that left the top N are deleted, ones still in it are kept as they are.
+#   tools/resto_weights.sh top [--tiers "PCT:N ..."] [--zones "ID ..."]
+#       Restoration Shaman kills from each boss's Warcraft Logs HPS rankings in the Forever raids, one per
+#       fight, exported as fights/top-*.json: N kills from each percentile tier, downward from that percentile
+#       (100 = the best). Default "100:4 75:2 50:2 25:2": 10 a boss, from the best healers to average ones.
+#       Run it again to refresh: new picks are exported, ones no longer picked deleted, the rest kept.
 #       Zones default to Onyxia, Hyjal Summit and Barrow Deeps (3001 3002 3003).
 #   tools/resto_weights.sh list
 #       The sources and the fights on disk.
@@ -112,19 +113,20 @@ add)
 	fi
 	;;
 top)
-	per=10 zones="3001 3002 3003"
+	tiers="100:4 75:2 50:2 25:2" zones="3001 3002 3003"
 	while [[ $# -gt 0 ]]; do
 		case $1 in
-		--per) per=$2; shift 2 ;;
+		--tiers) tiers=$2; shift 2 ;;
 		--zones) zones=$2; shift 2 ;;
 		*) echo "unknown option $1" >&2; exit 2 ;;
 		esac
 	done
 	list=$(mktemp)
 	trap 'rm -f "$list"' EXIT
-	python3 -I - "$per" "$zones" >"$list" <<'PY'
+	python3 -I - "$tiers" "$zones" >"$list" <<'PY'
 import base64, json, os, re, sys, urllib.request
-per, zones = int(sys.argv[1]), [int(z) for z in sys.argv[2].split()]
+tiers = [(float(t.split(":")[0]), int(t.split(":")[1])) for t in sys.argv[1].split()]
+zones = [int(z) for z in sys.argv[2].split()]
 kv = {}
 if os.environ.get("WCL_CLIENT_ID"):
     kv = {k: os.environ[k] for k in ("WCL_CLIENT_ID", "WCL_CLIENT_SECRET")}
@@ -151,38 +153,54 @@ for zone in zones:
         if enc["id"] in seen_enc:
             continue
         seen_enc.add(enc["id"])
-        picked, fights, page = 0, set(), 1
-        while picked < per:
+        # Every ranking of the boss, best first, one per fight: two shamans of one kill would count it twice.
+        ranks, fights, page = [], set(), 1
+        while True:
             r = q('query($e:Int,$p:Int){worldData{encounter(id:$e){characterRankings(className:"Shaman",specName:"Restoration",metric:hps,page:$p)}}}',
                   {"e": enc["id"], "p": page})["worldData"]["encounter"]["characterRankings"]
             for rank in r.get("rankings", []):
                 key = (rank["report"]["code"], rank["report"]["fightID"])
-                if key in fights:  # one entry per fight: two shamans of one kill would count it twice
-                    continue
-                fights.add(key)
-                picked += 1
-                # file name, report, fight, healer, boss, HPS
-                print(f"top-{slug(enc['name'])}-{key[0]}-{key[1]}-{slug(rank['name'].split()[0])}.json\t{key[0]}\t{key[1]}\t{rank['name']}\t{enc['name']}\t{rank['amount']:.0f}")
-                if picked == per:
-                    break
+                if key not in fights:
+                    fights.add(key)
+                    ranks.append(rank)
             if not r.get("hasMorePages"):
                 break
             page += 1
-        print(f"{enc['name']}: {picked} fights", file=sys.stderr)
+        picked, taken = 0, set()
+        for pct, n in tiers:
+            # From the tier's place in the list downward, skipping fights an earlier tier took.
+            k = min(len(ranks), int(round((100 - pct) / 100 * len(ranks))))
+            got = 0
+            while k < len(ranks) and got < n:
+                rank = ranks[k]
+                key = (rank["report"]["code"], rank["report"]["fightID"])
+                k += 1
+                if key in taken:
+                    continue
+                taken.add(key)
+                got += 1
+                picked += 1
+                # file name, report, fight, healer, boss, HPS, percentile
+                print(f"top-{slug(enc['name'])}-{key[0]}-{key[1]}-{slug(rank['name'].split()[0])}.json\t{key[0]}\t{key[1]}\t{rank['name']}\t{enc['name']}\t{rank['amount']:.0f}\t{100 - 100 * (k - 1) / len(ranks):.0f}")
+        print(f"{enc['name']}: {picked} fights of {len(ranks)} ranked", file=sys.stderr)
 PY
 	[[ -s $list ]] || { echo "no rankings found" >&2; exit 1; }
 	# Ones that left the top: deleted. New ones: exported.
+	# Only the bosses this run ranked: --zones for one raid leaves the others' fights alone.
+	bosses=$(cut -f1 "$list" | sed -E 's/^(top-[a-z0-9]+)-.*/\1-/' | sort -u)
 	for old in "$fights"/top-*.json; do
 		[[ -e $old ]] || continue
-		cut -f1 "$list" | grep -qxF "$(basename "$old")" || { echo "dropped $(basename "$old")"; rm -f "$old"; }
+		base=$(basename "$old")
+		grep -qxF "$(sed -E 's/^(top-[a-z0-9]+)-.*/\1-/' <<<"$base")" <<<"$bosses" || continue
+		cut -f1 "$list" | grep -qxF "$base" || { echo "dropped $base"; rm -f "$old"; }
 	done
 	bin=$(mktemp -d)
 	(cd "$repo" && go build -o "$bin/wcl_timeline" ./tools/wcl_timeline)
 	added=0 failed=0
-	while IFS=$'\t' read -r file code fight name boss hps; do
+	while IFS=$'\t' read -r file code fight name boss hps pct; do
 		[[ -e $fights/$file ]] && continue
 		if "$bin/wcl_timeline" -fight "$fight" -healer "$name" -o "$fights/$file" "$code" >/dev/null 2>"$bin/err"; then
-			echo "added $file ($boss, $name, $hps HPS)"
+			echo "added $file ($boss, $name, $hps HPS, percentile $pct)"
 			added=$((added + 1))
 		else
 			echo "skipped $file: $(tail -1 "$bin/err")" >&2
