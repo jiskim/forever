@@ -37,6 +37,10 @@ CPUSchedulingPolicy=idle
 IOSchedulingClass=idle
 CPUWeight=1
 IOWeight=1
+# And off the game's cores: two of them (with their second threads), since a sim thread beside a game
+# thread on one core, or every core busy, slows the game whatever the priority. RESTO_CPUS to change.
+CPUAffinity=${RESTO_CPUS:-4 5 10 11}
+Environment=GOMAXPROCS=4
 EOF
 	cat >"$units/resto-weights@$char.path" <<EOF
 [Unit]
@@ -63,6 +67,10 @@ CPUSchedulingPolicy=idle
 IOSchedulingClass=idle
 CPUWeight=1
 IOWeight=1
+# And off the game's cores: two of them (with their second threads), since a sim thread beside a game
+# thread on one core, or every core busy, slows the game whatever the priority. RESTO_CPUS to change.
+CPUAffinity=${RESTO_CPUS:-4 5 10 11}
+Environment=GOMAXPROCS=4
 EOF
 	cat >"$units/resto-weights-top@$char.timer" <<EOF
 [Unit]
