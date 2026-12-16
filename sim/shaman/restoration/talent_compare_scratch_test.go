@@ -96,6 +96,14 @@ func scratchRotation(t *testing.T, body string) *proto.APLRotation {
 	return rot
 }
 
+// The test build's consumables (mana potion, rune, elixirs, food, weapon oil), or none with SCRATCH_NO_CONSUMABLES.
+func scratchConsumables(preset *proto.ConsumesSpec) *proto.ConsumesSpec {
+	if os.Getenv("SCRATCH_NO_CONSUMABLES") != "" {
+		return &proto.ConsumesSpec{}
+	}
+	return preset
+}
+
 func scratchRequest(t *testing.T, talents string, rot *proto.APLRotation, duration float64, mp5 float64, iters int32) *proto.RaidSimRequest {
 	build := core.GetTestBuildFromJSON(proto.Class_ClassPaladin, "../../../ui/specs/paladin/holy/builds", "holy_testing",
 		core.ItemFilter{}, nil, nil)
@@ -107,7 +115,7 @@ func scratchRequest(t *testing.T, talents string, rot *proto.APLRotation, durati
 		Class:              proto.Class_ClassShaman,
 		Race:               proto.Race_RaceDwarf,
 		Equipment:          scratchGear(),
-		Consumables:        build.Consumables,
+		Consumables:        scratchConsumables(build.Consumables),
 		BonusStats:         &proto.UnitStats{Stats: bonus},
 		TalentsString:      talents,
 		Rotation:           rot,
