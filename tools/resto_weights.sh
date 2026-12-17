@@ -32,7 +32,7 @@
 #       another scale is picked there. Save the gear with a /reload first.
 #   tools/resto_weights.sh auto <character>
 #       For a watcher (tools/resto_weights-watch.sh installs one): update, but only when the saved gear or the
-#       fights changed since the last auto run, with AUTO_ITERS iterations (default 1000), and a desktop notification at the end.
+#       fights changed since the last auto run, and only once World of Warcraft is closed (it waits) unless PawnSpec's Sim now asked for it, with AUTO_ITERS iterations (default 1000), and a desktop notification at the end.
 #   tools/resto_weights.sh compare --gear <character> <slot> <item id[:enchant]>... [--with-damage] [--iters N] [--only GLOB]
 #       Effective HPS of your gear as it is against the same gear with each item in that slot (head neck
 #       shoulder back chest wrist hands waist legs feet finger1 finger2 trinket1 trinket2 mainhand offhand
@@ -292,13 +292,42 @@ PY
 auto)
 	[[ $# -eq 1 ]] || { echo "usage: $0 auto <character>" >&2; exit 2; }
 	char=$1
-	read_gear "$char"
 	# The gear and the fights: new gear or newly added fights both call for a run.
-	hash=$(cat "$gears/$char.gear.json" "$fights"/*.json | sha256sum | cut -c1-64)
 	last=$data/auto-$char.last
-	if [[ -f $last && $(cat "$last") == "$hash" ]]; then
+	changed() {
+		read_gear "$char"
+		hash=$(cat "$gears/$char.gear.json" "$fights"/*.json | sha256sum | cut -c1-64)
+		! [[ -f $last && $(cat "$last") == "$hash" ]]
+	}
+	# Not while the game runs: wait for it to close, then read the gear again (logging out saves it once more,
+	# while this unit is still active, so the watcher would not start it again). Unless asked in game: PawnSpec's
+	# "Sim now" button (or /pspec sim) saves a newer simNow than the last one seen, which runs it right away, even
+	# on unchanged gear and fights.
+	wow_running() { pgrep -x 'Wow(Classic)?(-64)?\.exe' >/dev/null || pgrep -f '_forever_/Wow\.exe' >/dev/null; }
+	asked=$data/auto-$char.simnow
+	sim_asked() {
+		local sv now
+		sv=$(find "$wtf/Account" -ipath "*/$char/SavedVariables/PawnSpec.lua" 2>/dev/null | head -1)
+		now=$(grep -oP '\["simNow"\] = \K[0-9]+' "$sv" 2>/dev/null | head -1)
+		[[ -n $now && $now -gt $(cat "$asked" 2>/dev/null || echo 0) ]] || return 1
+		echo "$now" >"$asked"
+	}
+	force=0
+	sim_asked && force=1
+	if ! changed && ((!force)); then
 		echo "gear and fights unchanged since the last auto run: nothing to do"
 		exit 0
+	fi
+	if ((!force)) && wow_running; then
+		echo "waiting for World of Warcraft to close (or Sim now in PawnSpec)"
+		while wow_running; do
+			sim_asked && { force=1; break; }
+			sleep 30
+		done
+		if ! changed && ((!force)); then
+			echo "gear and fights unchanged since the last auto run: nothing to do"
+			exit 0
+		fi
 	fi
 	# One notification, replaced as the run goes: percent of the fights' seconds done, and time left.
 	nid=0
