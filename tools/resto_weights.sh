@@ -11,6 +11,10 @@
 #       (100 = the best). Default "100:4 75:2 50:2 25:2": 10 a boss, from the best healers to average ones.
 #       Run it again to refresh: new picks are exported, ones no longer picked deleted, the rest kept.
 #       Zones default to Onyxia, Hyjal Summit and Barrow Deeps (3001 3002 3003).
+#   tools/resto_weights.sh since [<date> | off]
+#       Only fights that started at or after this date are downloaded, by add, refresh and top (stored in
+#       $RESTO_WEIGHTS_DIR/since; e.g. after a patch that changed boss damage). Without an argument, shows it.
+#       Fights already on disk are not touched.
 #   tools/resto_weights.sh list
 #       The sources and the fights on disk.
 #   tools/resto_weights.sh gear <character>
@@ -50,8 +54,12 @@ wtf=${WOW_WTF:-/mnt/data_ssd/Games/battlenet/drive_c/Program Files (x86)/World o
 mkdir -p "$fights" "$results" "$gears"
 touch "$sources"
 
+# Unix time of the cutoff in $data/since: fights that started before it are not downloaded. 0 when unset.
+since=0
+[[ -s $data/since ]] && since=$(<"$data/since")
+
 export_report() { # <report> <healer>
-	(cd "$repo" && go run ./tools/wcl_timeline -healer "$2" -kills "$fights" "$1")
+	(cd "$repo" && go run ./tools/wcl_timeline -healer "$2" -kills "$fights" -since "$since" "$1")
 }
 
 # gear/<character>.gear.json from PawnSpec's SavedVariables: item, enchant and random suffix by sim slot.
@@ -106,6 +114,14 @@ PY
 cmd=${1:-}
 shift || true
 case "$cmd" in
+since)
+	case ${1:-} in
+	"") ;;
+	off) rm -f "$data/since"; since=0 ;;
+	*) since=$(date -d "$1" +%s) && echo "$since" >"$data/since" ;;
+	esac
+	if ((since)); then echo "only fights from $(date -d "@$since" '+%F %R %Z') on"; else echo "no cutoff"; fi
+	;;
 add)
 	[[ $# -eq 2 ]] || { echo "usage: $0 add <report link or code> <healer name>" >&2; exit 2; }
 	export_report "$1" "$2"
@@ -125,10 +141,11 @@ top)
 	done
 	list=$(mktemp)
 	trap 'rm -f "$list"' EXIT
-	python3 -I - "$tiers" "$zones" >"$list" <<'PY'
+	python3 -I - "$tiers" "$zones" "$since" >"$list" <<'PY'
 import base64, json, os, re, sys, urllib.request
 tiers = [(float(t.split(":")[0]), int(t.split(":")[1])) for t in sys.argv[1].split()]
 zones = [int(z) for z in sys.argv[2].split()]
+since_ms = int(sys.argv[3]) * 1000
 kv = {}
 if os.environ.get("WCL_CLIENT_ID"):
     kv = {k: os.environ[k] for k in ("WCL_CLIENT_ID", "WCL_CLIENT_SECRET")}
@@ -162,6 +179,8 @@ for zone in zones:
                   {"e": enc["id"], "p": page})["worldData"]["encounter"]["characterRankings"]
             for rank in r.get("rankings", []):
                 key = (rank["report"]["code"], rank["report"]["fightID"])
+                if rank.get("startTime", 0) < since_ms:
+                    continue
                 if key not in fights:
                     fights.add(key)
                     ranks.append(rank)

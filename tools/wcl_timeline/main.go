@@ -105,6 +105,7 @@ func main() {
 	out := flag.String("o", "", "output file; stdout when empty")
 	healer := flag.String("healer", "", "the player the sim heals in place of, by name")
 	kills := flag.String("kills", "", "export every boss kill the healer was in to this folder, one file per fight")
+	since := flag.Int64("since", 0, "with -kills: only kills that started at or after this unix time (seconds)")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		fail("usage: wcl_timeline [-fight N] [-o file | -kills folder] [-healer name] <report link or code>")
@@ -114,7 +115,7 @@ func main() {
 		if *healer == "" {
 			fail("-kills needs -healer")
 		}
-		exportKills(code, *healer, *kills)
+		exportKills(code, *healer, *kills, *since)
 		return
 	}
 	if *fight == 0 {
@@ -157,13 +158,14 @@ func replace(tl *Timeline, healer string) bool {
 }
 
 // Every boss kill in the report the healer took part in, each to <folder>/<code>-<fight>-<healer>.json.
-func exportKills(code, healer, folder string) {
+func exportKills(code, healer, folder string, since int64) {
 	token := accessToken()
 	api := pickAPI(token, code)
 	var res struct {
 		ReportData struct {
 			Report struct {
-				Fights []struct {
+				StartTime float64 `json:"startTime"` // Unix time in ms; the fights' times count from it.
+				Fights    []struct {
 					ID              int     `json:"id"`
 					Name            string  `json:"name"`
 					EncounterID     int     `json:"encounterID"`
@@ -181,7 +183,7 @@ func exportKills(code, healer, folder string) {
 			} `json:"report"`
 		} `json:"reportData"`
 	}
-	if err := query(api, token, `query($c:String){reportData{report(code:$c){
+	if err := query(api, token, `query($c:String){reportData{report(code:$c){startTime
 		fights(killType:Kills){id name encounterID kill startTime endTime friendlyPlayers}
 		masterData{actors(type:"Player"){id name}}}}}`, map[string]any{"c": code}, &res); err != nil {
 		fail(err.Error())
@@ -202,6 +204,10 @@ func exportKills(code, healer, folder string) {
 	n := 0
 	for _, f := range rep.Fights {
 		if f.EncounterID == 0 || !f.Kill || !slices.Contains(f.FriendlyPlayers, id) {
+			continue
+		}
+		if start := int64((rep.StartTime + f.StartTime) / 1000); start < since {
+			fmt.Fprintf(os.Stderr, "%s fight %d %q: before the cutoff, skipped\n", code, f.ID, f.Name)
 			continue
 		}
 		tl := export(api, token, code, f.ID)
