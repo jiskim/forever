@@ -1894,6 +1894,21 @@ func TestReplayConsumables(t *testing.T) {
 		{"Elixir of the Owl for Sages", swapElixir(sages, owl), 0},
 		{"Sunny Tea for Sage's Tea", func(c *proto.ConsumesSpec) { c.FoodId = sunnyTea }, 0},
 		{"Bat Hachee for Sage's Tea", func(c *proto.ConsumesSpec) { c.FoodId = batHachee }, 0},
+		{"Superior Mana Potion for Major", func(c *proto.ConsumesSpec) { c.ResourcePotId = 13443 }, 0},
+	}
+	// SCRATCH_VARIANTS: only the variants whose name starts with one of these (comma separated), besides the
+	// first two, which the others are measured against.
+	if only := os.Getenv("SCRATCH_VARIANTS"); only != "" {
+		kept := variants[:2]
+		for _, v := range variants[2:] {
+			for _, prefix := range strings.Split(only, ",") {
+				if strings.HasPrefix(v.name, prefix) {
+					kept = append(kept, v)
+					break
+				}
+			}
+		}
+		variants = kept
 	}
 	set := map[string]float64{"Healer takes its hits": 0}
 	hps := make([]float64, len(variants))
