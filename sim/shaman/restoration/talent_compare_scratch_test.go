@@ -662,6 +662,23 @@ func healingFight(t *testing.T, req *proto.RaidSimRequest, set map[string]float6
 }
 
 var raid1Target = regexp.MustCompile(`"target":\s*\{\s*"type":\s*"Player",\s*"index":\s*1\s*\}`)
+var raid1TargetUnit = regexp.MustCompile(`"targetUnit":\s*\{\s*"type":\s*"Player",\s*"index":\s*1\s*\}`)
+
+// Where the rotation's closing Chain Heal lines start (ranks 3, 2 and 1 by the most injured's missing health).
+func chainHealFillerStart(rot *proto.APLRotation) int {
+	i := len(rot.PriorityList)
+	for i > 0 {
+		c := rot.PriorityList[i-1].Action.GetCastFriendlySpell()
+		if c == nil {
+			break
+		}
+		if id := c.SpellId.GetSpellId(); id != 1064 && id != 10622 && id != 10623 {
+			break
+		}
+		i--
+	}
+	return i
+}
 
 // The rotation with every action on raid member 1 aimed at the most injured member instead.
 func mostInjured(t *testing.T, rot *proto.APLRotation) *proto.APLRotation {
@@ -670,7 +687,9 @@ func mostInjured(t *testing.T, rot *proto.APLRotation) *proto.APLRotation {
 		t.Fatal(err)
 	}
 	out := &proto.APLRotation{}
-	if err := protojson.Unmarshal([]byte(raid1Target.ReplaceAllString(string(b), `"target":{"type":"MostInjuredFriendlyTarget"}`)), out); err != nil {
+	j := raid1Target.ReplaceAllString(string(b), `"target":{"type":"MostInjuredFriendlyTarget"}`)
+	j = raid1TargetUnit.ReplaceAllString(j, `"targetUnit":{"type":"MostInjuredFriendlyTarget"}`)
+	if err := protojson.Unmarshal([]byte(j), out); err != nil {
 		t.Fatal(err)
 	}
 	return out
@@ -2134,7 +2153,7 @@ func withLesserHealingWaveLines(t *testing.T, spells []int32, conds []string) *p
 		}
 		items = append(items, item)
 	}
-	last := len(rot.PriorityList) - 1 // Chain Heal on the most injured.
+	last := chainHealFillerStart(rot) // Chain Heal on the most injured.
 	rot.PriorityList = append(rot.PriorityList[:last], append(items, rot.PriorityList[last:]...)...)
 	return rot
 }
@@ -2234,7 +2253,7 @@ func TestReplayLesserHealingWave(t *testing.T) {
 // healing power under Forever's downranking rule, ranks 2 and 3 all of it.
 func chainHealRanks(t *testing.T, lines ...string) *proto.APLRotation {
 	rot := selfSave(t, 10622, "50%")
-	last := len(rot.PriorityList) - 1
+	last := chainHealFillerStart(rot)
 	var items []*proto.APLListItem
 	for _, line := range lines {
 		item := &proto.APLListItem{}
@@ -2287,13 +2306,14 @@ func TestReplayChainHealRanksByHealingPower(t *testing.T) {
 		name string
 		rot  *proto.APLRotation
 	}{
-		{"rank 2 (current)", chainHealRanks(t, chainHealLine(10622, ""))},
+		{"rank 2 always", chainHealRanks(t, chainHealLine(10622, ""))},
 		{"rank 1", chainHealRanks(t, chainHealLine(1064, ""))},
 		{"rank 3", chainHealRanks(t, chainHealLine(10623, ""))},
 		{"rank 2, rank 1 below 50% mana", chainHealRanks(t, chainHealLine(10622, manaAbove(50)), chainHealLine(1064, ""))},
 		{"rank 2, rank 1 below 30% mana", chainHealRanks(t, chainHealLine(10622, manaAbove(30)), chainHealLine(1064, ""))},
 		{"rank 2 if 1000+ missing, else 1", chainHealRanks(t, chainHealLine(10622, missing(1000)), chainHealLine(1064, ""))},
 		{"rank 3 if 1500+ missing, 2 if 1000+, else 1", chainHealRanks(t, chainHealLine(10623, missing(1500)), chainHealLine(10622, missing(1000)), chainHealLine(1064, ""))},
+		{"the default rotation", selfSave(t, 10622, "50%")},
 	}
 	consumes := &proto.ConsumesSpec{FlaskId: 13511, ResourcePotId: 13444, ConjuredId: 12662,
 		ElixirIds: []int32{250338, 250341}, FoodId: 249870, ExtraIds: []int32{18284}, MhImbueId: 20747}

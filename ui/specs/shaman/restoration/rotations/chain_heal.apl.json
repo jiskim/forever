@@ -114,7 +114,71 @@
 			"action": {
 				"castFriendlySpell": {
 					"spellId": {
+						"spellId": 10623
+					},
+					"target": {
+						"type": "Player",
+						"index": 1
+					}
+				},
+				"condition": {
+					"cmp": {
+						"op": "OpGe",
+						"lhs": {
+							"incomingHeal": {
+								"targetUnit": {
+									"type": "Player",
+									"index": 1
+								},
+								"netMissing": true
+							}
+						},
+						"rhs": {
+							"const": {
+								"val": "1500"
+							}
+						}
+					}
+				}
+			}
+		},
+		{
+			"action": {
+				"castFriendlySpell": {
+					"spellId": {
 						"spellId": 10622
+					},
+					"target": {
+						"type": "Player",
+						"index": 1
+					}
+				},
+				"condition": {
+					"cmp": {
+						"op": "OpGe",
+						"lhs": {
+							"incomingHeal": {
+								"targetUnit": {
+									"type": "Player",
+									"index": 1
+								},
+								"netMissing": true
+							}
+						},
+						"rhs": {
+							"const": {
+								"val": "1000"
+							}
+						}
+					}
+				}
+			}
+		},
+		{
+			"action": {
+				"castFriendlySpell": {
+					"spellId": {
+						"spellId": 1064
 					},
 					"target": {
 						"type": "Player",
