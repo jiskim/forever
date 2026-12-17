@@ -1832,11 +1832,11 @@ func TestReplayTalentCompare(t *testing.T) {
 }
 
 // What each consumable is worth on the logged fights: the user's set with one taken out, or one swapped for
-// another, as total healing over all the fights and as the healing power that gives the same healing. The set: Flask of Distilled Wisdom, Major Mana
-// Potion, Demonic Rune, Elixir of Sages, Greater Mageblood Elixir, Greater Cleric's Elixir, Bat Hachee and Brilliant
-// Mana Oil. The sim has no Brilliant Mana Oil, so its Forever tooltip (15 mana per 5 s, 30 healing) goes in as bonus
-// stats. Elixirs of one group (Sages, Owl, Grizzly) do not stack: the sim keeps the first.
-// SCRATCH_TIMELINES, SCRATCH_GEAR, SCRATCH_ITERS (default 1000), SCRATCH_PARALLEL fights at once (default CPUs).
+// another or added, as total healing over all the fights and as the healing power that gives the same healing.
+// The set: Flask of Distilled Wisdom, Major Mana Potion, Demonic Rune, Elixir of Sages, Greater Mageblood Elixir,
+// Sage's Tea, Kreeg's Stout Beatdown and Lesser Mana Oil (Brilliant Mana Oil is not out on Forever yet).
+// Elixirs of one group (Sages, Owl, Grizzly) do not stack: the sim keeps the first; Prayer of Spirit replaces
+// Sages' Spirit but not Kreeg's. SCRATCH_TIMELINES, SCRATCH_GEAR, SCRATCH_ITERS (default 1000), SCRATCH_PARALLEL.
 func TestReplayConsumables(t *testing.T) {
 	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
 	if len(paths) == 0 {
@@ -1852,21 +1852,17 @@ func TestReplayConsumables(t *testing.T) {
 		fmt.Sscanf(v, "%d", &parallel)
 	}
 	const (
-		sages, mageblood, cleric, owl, cunning = 250338, 250341, 250333, 250337, 250328
-		batHachee, sunnyTea                    = 250067, 249869
+		sages, mageblood, cleric, owl              = 250338, 250341, 250333, 250337
+		sagesTea, sunnyTea, batHachee, kreegs, oil = 249870, 249869, 250067, 18284, 20747
 	)
-	type setup struct {
-		c   *proto.ConsumesSpec
-		oil bool
+	full := func() *proto.ConsumesSpec {
+		return &proto.ConsumesSpec{FlaskId: 13511, ResourcePotId: 13444, ConjuredId: 12662,
+			ElixirIds: []int32{sages, mageblood}, FoodId: sagesTea, ExtraIds: []int32{kreegs}, MhImbueId: oil}
 	}
-	full := func() *setup {
-		return &setup{c: &proto.ConsumesSpec{FlaskId: 13511, ResourcePotId: 13444, ConjuredId: 12662,
-			ElixirIds: []int32{sages, mageblood, cleric}, FoodId: batHachee}, oil: true}
-	}
-	swapElixir := func(from, to int32) func(*setup) {
-		return func(s *setup) {
+	swapElixir := func(from, to int32) func(*proto.ConsumesSpec) {
+		return func(c *proto.ConsumesSpec) {
 			var keep []int32
-			for _, e := range s.c.ElixirIds {
+			for _, e := range c.ElixirIds {
 				if e == from {
 					e = to
 				}
@@ -1874,29 +1870,30 @@ func TestReplayConsumables(t *testing.T) {
 					keep = append(keep, e)
 				}
 			}
-			s.c.ElixirIds = keep
+			c.ElixirIds = keep
 		}
 	}
 	type variant struct {
 		name   string
-		change func(*setup)
+		change func(*proto.ConsumesSpec)
 		heal   float64
 	}
 	variants := []variant{
 		{"your set", nil, 0},
 		{"+50 healing power (to compare)", nil, 50},
-		{"nothing at all", func(s *setup) { s.c, s.oil = &proto.ConsumesSpec{}, false }, 0},
-		{"without Flask of Distilled Wisdom", func(s *setup) { s.c.FlaskId = 0 }, 0},
-		{"without Major Mana Potion", func(s *setup) { s.c.ResourcePotId = 0 }, 0},
-		{"without Demonic Rune", func(s *setup) { s.c.ConjuredId = 0 }, 0},
-		{"without Brilliant Mana Oil", func(s *setup) { s.oil = false }, 0},
+		{"nothing at all", func(c *proto.ConsumesSpec) { *c = proto.ConsumesSpec{} }, 0},
+		{"without Flask of Distilled Wisdom", func(c *proto.ConsumesSpec) { c.FlaskId = 0 }, 0},
+		{"without Major Mana Potion", func(c *proto.ConsumesSpec) { c.ResourcePotId = 0 }, 0},
+		{"without Demonic Rune", func(c *proto.ConsumesSpec) { c.ConjuredId = 0 }, 0},
+		{"without Lesser Mana Oil", func(c *proto.ConsumesSpec) { c.MhImbueId = 0 }, 0},
 		{"without Elixir of Sages", swapElixir(sages, 0), 0},
 		{"without Greater Mageblood Elixir", swapElixir(mageblood, 0), 0},
-		{"without Greater Cleric's Elixir", swapElixir(cleric, 0), 0},
-		{"without Bat Hachee (food)", func(s *setup) { s.c.FoodId = 0 }, 0},
+		{"without Sage's Tea (food)", func(c *proto.ConsumesSpec) { c.FoodId = 0 }, 0},
+		{"without Kreeg's Stout Beatdown", func(c *proto.ConsumesSpec) { c.ExtraIds = nil }, 0},
+		{"with Greater Cleric's Elixir too", func(c *proto.ConsumesSpec) { c.ElixirIds = append(c.ElixirIds, cleric) }, 0},
 		{"Elixir of the Owl for Sages", swapElixir(sages, owl), 0},
-		{"Elixir of Cunning for Sages", swapElixir(sages, cunning), 0},
-		{"Sunny Tea for Bat Hachee", func(s *setup) { s.c.FoodId = sunnyTea }, 0},
+		{"Sunny Tea for Sage's Tea", func(c *proto.ConsumesSpec) { c.FoodId = sunnyTea }, 0},
+		{"Bat Hachee for Sage's Tea", func(c *proto.ConsumesSpec) { c.FoodId = batHachee }, 0},
 	}
 	set := map[string]float64{"Healer takes its hits": 0}
 	hps := make([]float64, len(variants))
@@ -1909,16 +1906,12 @@ func TestReplayConsumables(t *testing.T) {
 		for i, v := range variants {
 			req := replayFightFile(t, scratchRequest(t, "-2552000100002-3530003315013151", selfSave(t, 10622, "50%"), 0, 0, iters), set, path)
 			player := req.Raid.Parties[0].Players[0]
-			s := full()
+			c := full()
 			if v.change != nil {
-				v.change(s)
+				v.change(c)
 			}
-			player.Consumables = s.c
+			player.Consumables = c
 			player.BonusStats.Stats[proto.Stat_StatHealingPower] += v.heal
-			if s.oil {
-				player.BonusStats.Stats[proto.Stat_StatMP5] += 15
-				player.BonusStats.Stats[proto.Stat_StatHealingPower] += 30
-			}
 			if i == 0 {
 				total += req.Encounter.Duration
 			}
