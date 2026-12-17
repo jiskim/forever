@@ -261,6 +261,27 @@ func (raid *Raid) GetTargetDummies() []*TargetDummy {
 	return targetDummies
 }
 
+// Who a heal from self can pick among: the target dummies, then the raid's other players with a health bar, then
+// self last, so that equal health keeps to the dummies first. Players only get hurt where a fight hits them, as the
+// log replay does.
+func (raid *Raid) HealTargets(self *Unit) []*Unit {
+	units := MapSlice(raid.GetTargetDummies(), func(dummy *TargetDummy) *Unit { return &dummy.Unit })
+	for _, party := range raid.Parties {
+		for _, player := range party.Players {
+			if _, isDummy := player.(*TargetDummy); isDummy {
+				continue
+			}
+			if unit := &player.GetCharacter().Unit; unit != self && unit.HasHealthBar() {
+				units = append(units, unit)
+			}
+		}
+	}
+	if self != nil && self.HasHealthBar() && self.Type == PlayerUnit {
+		units = append(units, self)
+	}
+	return units
+}
+
 func (raid *Raid) GetFirstTargetDummy() *TargetDummy {
 	for _, party := range raid.Parties {
 		for _, player := range party.Players {

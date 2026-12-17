@@ -120,16 +120,12 @@ func (rot *APLRotation) getUnit(ref *proto.UnitReference, defaultRef *proto.Unit
 		return UnitReference{Type: ref.Type, randomFriendly: rot.randomFriendlyTarget}
 	} else if ref.Type == proto.UnitReference_MostInjuredFriendlyTarget {
 		if rot.mostInjuredTarget == nil {
-			dummies := MapSlice(rot.unit.Env.Raid.GetTargetDummies(), func(dummy *TargetDummy) *Unit { return &dummy.Unit })
-			if len(dummies) == 0 {
+			if len(rot.unit.Env.Raid.GetTargetDummies()) == 0 {
 				rot.ValidationMessage(proto.LogLevel_Warning, "No target dummy found for the most injured friendly target")
 				return UnitReference{}
 			}
-			// The rotation's own unit too, last so that equal health keeps to the dummies; it only gets hurt
-			// where the fight replays hits on it.
-			if rot.unit.HasHealthBar() && rot.unit.Type == PlayerUnit {
-				dummies = append(dummies, rot.unit)
-			}
+			// The other players and the rotation's own unit too, after the dummies.
+			dummies := rot.unit.Env.Raid.HealTargets(rot.unit)
 			rot.mostInjuredTarget = &mostInjuredTarget{units: dummies, unit: dummies[0]}
 		}
 		return UnitReference{Type: ref.Type, mostInjured: rot.mostInjuredTarget}

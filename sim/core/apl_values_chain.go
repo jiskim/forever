@@ -19,13 +19,15 @@ type APLValueInjuredInChainRange struct {
 }
 
 func (rot *APLRotation) newValueInjuredInChainRange(config *proto.APLValueInjuredInChainRange, uuid *proto.UUID) APLValue {
-	dummies := MapSlice(rot.unit.Env.Raid.GetTargetDummies(), func(dummy *TargetDummy) *Unit { return &dummy.Unit })
-	if len(dummies) == 0 {
+	if len(rot.unit.Env.Raid.GetTargetDummies()) == 0 {
 		rot.ValidationMessageByUUID(uuid, proto.LogLevel_Warning, "No target dummy for a chain to reach")
 		return nil
 	}
-	// The caster too, last, as Chain Heal bounces onto it.
-	dummies = append(dummies, rot.unit)
+	// The other players and the caster too, after the dummies, as Chain Heal bounces onto them.
+	dummies := rot.unit.Env.Raid.HealTargets(rot.unit)
+	if !slices.Contains(dummies, rot.unit) {
+		dummies = append(dummies, rot.unit)
+	}
 	maxTargets := int(config.MaxTargets)
 	if maxTargets <= 0 {
 		maxTargets = 3

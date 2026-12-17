@@ -88,6 +88,16 @@ type Timeline struct {
 	Positions []Spot   `json:"positions"`
 	Mending   []Cast   `json:"prayerOfMendingCasts"`
 	Replaced  int      `json:"replacedPlayer,omitempty"` // The healer the sim plays.
+	Healers   []Healer `json:"healers,omitempty"`        // The others, which the replay can simulate too.
+}
+
+// A healer of the fight as the log has them at the pull.
+type Healer struct {
+	Player   int    `json:"player"`
+	Class    string `json:"class"`
+	Spec     string `json:"spec"`
+	Items    []int  `json:"items"`    // By inventory slot, head first.
+	Enchants []int  `json:"enchants"` // Permanent enchants by the same slots.
 }
 
 func main() {
@@ -136,6 +146,13 @@ func replace(tl *Timeline, healer string) bool {
 			tl.Replaced = p.ID
 		}
 	}
+	var others []Healer
+	for _, h := range tl.Healers {
+		if h.Player != tl.Replaced {
+			others = append(others, h)
+		}
+	}
+	tl.Healers = others
 	return tl.Replaced != 0
 }
 
@@ -431,6 +448,7 @@ func export(api, token, code string, fightID int) Timeline {
 		}
 	}
 	sort.Slice(tl.Players, func(i, j int) bool { return tl.Players[i].ID < tl.Players[j].ID })
+	tl.Healers = healers(api, token, code, fightID, f.StartTime, f.EndTime)
 	sort.SliceStable(tl.Hits, func(i, j int) bool { return tl.Hits[i].T < tl.Hits[j].T })
 	sort.SliceStable(tl.Heals, func(i, j int) bool { return tl.Heals[i].T < tl.Heals[j].T })
 	sort.SliceStable(tl.Positions, func(i, j int) bool { return tl.Positions[i].T < tl.Positions[j].T })
@@ -468,4 +486,70 @@ func events(api, token, code string, fightID int, start, end float64, dataType s
 		}
 		from = *ev.NextPageTimestamp
 	}
+}
+
+// The fight's healers, by the log's role for them, with the gear they wore at the pull.
+func healers(api, token, code string, fightID int, start, end float64) []Healer {
+	var details struct {
+		ReportData struct {
+			Report struct {
+				PlayerDetails struct {
+					Data struct {
+						PlayerDetails struct {
+							Healers []struct {
+								ID    int    `json:"id"`
+								Type  string `json:"type"`
+								Specs []struct {
+									Spec string `json:"spec"`
+								} `json:"specs"`
+							} `json:"healers"`
+						} `json:"playerDetails"`
+					} `json:"data"`
+				} `json:"playerDetails"`
+			} `json:"report"`
+		} `json:"reportData"`
+	}
+	if err := query(api, token, `query($c:String,$f:[Int]){reportData{report(code:$c){playerDetails(fightIDs:$f)}}}`,
+		map[string]any{"c": code, "f": []int{fightID}}, &details); err != nil {
+		fail("player details: " + err.Error())
+	}
+	var info struct {
+		ReportData struct {
+			Report struct {
+				Events struct {
+					Data []struct {
+						SourceID int `json:"sourceID"`
+						Gear     []struct {
+							ID               int `json:"id"`
+							PermanentEnchant int `json:"permanentEnchant"`
+						} `json:"gear"`
+					} `json:"data"`
+				} `json:"events"`
+			} `json:"report"`
+		} `json:"reportData"`
+	}
+	if err := query(api, token, `query($c:String,$f:[Int],$s:Float,$e:Float){reportData{report(code:$c){
+		events(fightIDs:$f,startTime:$s,endTime:$e,dataType:CombatantInfo,limit:1000){data}}}}`,
+		map[string]any{"c": code, "f": []int{fightID}, "s": start, "e": end}, &info); err != nil {
+		fail("combatant info: " + err.Error())
+	}
+	var out []Healer
+	for _, h := range details.ReportData.Report.PlayerDetails.Data.PlayerDetails.Healers {
+		healer := Healer{Player: h.ID, Class: h.Type}
+		if len(h.Specs) > 0 {
+			healer.Spec = h.Specs[0].Spec
+		}
+		for _, c := range info.ReportData.Report.Events.Data {
+			if c.SourceID == h.ID {
+				healer.Items, healer.Enchants = nil, nil
+				for _, g := range c.Gear {
+					healer.Items = append(healer.Items, g.ID)
+					healer.Enchants = append(healer.Enchants, g.PermanentEnchant)
+				}
+			}
+		}
+		out = append(out, healer)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Player < out[j].Player })
+	return out
 }

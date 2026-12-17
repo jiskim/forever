@@ -15,7 +15,9 @@
 #       The sources and the fights on disk.
 #   tools/resto_weights.sh gear <character>
 #       Reads the gear PawnSpec saved in game (on /reload or logout) into gear/<character>.gear.json.
-#   tools/resto_weights.sh run [--gear <character>] [--with-damage] [--no-consumables] [--iters N] [--only GLOB]
+#   tools/resto_weights.sh run [--gear <character>] [--with-damage] [--no-consumables] [--solo] [--iters N] [--only GLOB]
+#       The fight's other priests, Holy Paladins and resto shamans are simulated too, in their logged gear, so they
+#       react to your heals (fights exported before 2026-12-16 have no healer list: refresh them). --solo: only you.
 #       Stat weights on every exported fight, combined by fight length, and a Pawn scale. The healer takes
 #       no damage unless --with-damage (then Stamina, armor and resistances are weighed too). The output is
 #       saved in results/ with the commit, settings and fight list, so a run can be compared or repeated.
@@ -370,12 +372,13 @@ PY
 	echo "saved: $out"
 	;;
 run)
-	damage=0 iters=3000 only='*.json' char='' cons=1
+	damage=0 iters=3000 only='*.json' char='' cons=1 solo=0
 	while [[ $# -gt 0 ]]; do
 		case $1 in
 		--gear) char=$2; shift ;;
 		--with-damage) damage=1 ;;
 		--no-consumables) cons=0 ;;
+		--solo) solo=1 ;;
 		--iters) iters=$2; shift ;;
 		--only) only=$2; shift ;;
 		*) echo "unknown option $1" >&2; exit 2 ;;
@@ -391,6 +394,7 @@ run)
 		echo "# healer takes damage: $([[ $damage == 1 ]] && echo yes || echo no), iterations $iters, seed 101," \
 			"PAWN_HASTE=${PAWN_HASTE:-5} PAWN_STAMINA=${PAWN_STAMINA:-0.5}"
 		echo "# consumables: $([[ $cons == 1 ]] && echo "the test build's" || echo none)"
+		echo "# other healers: $([[ $solo == 1 ]] && echo "logged heals" || echo "simulated (priests, Holy Paladins, resto shamans)")"
 		echo "# gear: ${char:-Restoration P1 BiS preset}$([[ -n $char ]] && echo " $(sha256sum "$gears/$char.gear.json" | cut -c1-12)")"
 		echo "# fights:"
 		for f in "$fights"/$only; do echo "#   $(basename "$f") $(sha256sum "$f" | cut -c1-12)"; done
@@ -398,6 +402,7 @@ run)
 	env=(SCRATCH_TIMELINES="$fights/$only" SCRATCH_ITERS="$iters")
 	[[ $damage == 1 ]] || env+=(SCRATCH_NO_HEALER_HITS=1)
 	[[ $cons == 1 ]] || env+=(SCRATCH_NO_CONSUMABLES=1)
+	[[ $solo == 0 ]] || env+=(SCRATCH_SOLO_HEALER=1)
 	[[ -n $char ]] && env+=(SCRATCH_GEAR="$gears/$char")
 	(cd "$repo" && env "${env[@]}" go test -tags=with_db,scratch ./sim/shaman/restoration \
 		-run 'TestReplayStatWeightsAllFights$' -v -count=1 -timeout 600m) 2>&1 |

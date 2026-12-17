@@ -8,7 +8,10 @@ package restoration
 // and prices each loss in MP5 through a measured MP5 weight.
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/wowsims/forever/sim/paladin/holy"
+	"github.com/wowsims/forever/sim/priest/healer"
 	"math"
 	"os"
 	"path/filepath"
@@ -857,11 +860,23 @@ func replayFightFile(t *testing.T, req *proto.RaidSimRequest, set map[string]flo
 		}
 	}
 	target.HealingTimeline = tl
-	// A dummy for each logged player but the replaced one, up to a 40-player raid; the healer's party holds four.
 	req.Raid = googleProto.Clone(req.Raid).(*proto.Raid)
-	dummies := int32(min(39, max(9, len(tl.Players)-1)))
+	// The other healers the sim can play join the raid, one a party after the healer's, in the timeline's order;
+	// the rest (Resto Druid has no heals in the sim) keep their logged heals. SCRATCH_SOLO_HEALER: none of them.
+	var simulated []*proto.HealingTimeline_Healer
+	if os.Getenv("SCRATCH_SOLO_HEALER") == "" {
+		for _, h := range tl.Healers {
+			if player := replayHealerPlayer(t, h, req.Raid.Parties[0].Players[0]); player != nil {
+				simulated = append(simulated, h)
+				req.Raid.Parties = append(req.Raid.Parties, &proto.Party{Players: []*proto.Player{player}})
+			}
+		}
+	}
+	tl.Healers = simulated
+	// A dummy for each other logged player, up to a 40-player raid, in the parties' free slots.
+	dummies := int32(min(39-len(simulated), max(9, len(tl.Players)-1-len(simulated))))
 	req.Raid.TargetDummies = dummies
-	for len(req.Raid.Parties) < 1+int((dummies-4+4)/5) {
+	for free := 4 + 4*len(simulated) + 5*(len(req.Raid.Parties)-1-len(simulated)); free < int(dummies); free += 5 {
 		req.Raid.Parties = append(req.Raid.Parties, &proto.Party{})
 	}
 	req.Encounter = googleProto.Clone(req.Encounter).(*proto.Encounter)
@@ -1933,4 +1948,123 @@ func TestReplayConsumables(t *testing.T) {
 	for i, v := range variants {
 		fmt.Printf("  %-36s %14.0f %+8.2f%% %+13.0f %18.0f\n", v.name, hps[i], 100*(hps[i]/hps[0]-1), hps[i]-hps[0], (hps[i]-hps[0])/total/perHeal)
 	}
+}
+
+// The other healers' specs, for replays that simulate them. restoration_test.go registers the shaman.
+func init() {
+	healer.RegisterHealerPriest()
+	holy.RegisterHolyPaladin()
+}
+
+// The sim player for another logged healer: their class's healer build with its preset talents, their logged gear
+// (items and enchants the sim does not know left out) and a rotation that heals the most injured. A Resto Shaman
+// plays like the healer the test runs (talents and rotation of self). Nil for a healer the sim cannot play.
+func replayHealerPlayer(t *testing.T, h *proto.HealingTimeline_Healer, self *proto.Player) *proto.Player {
+	var player *proto.Player
+	switch {
+	case h.Class == "Shaman" && h.Spec == "Restoration":
+		player = googleProto.Clone(self).(*proto.Player)
+	case h.Class == "Priest" && (h.Spec == "Holy" || h.Spec == "Discipline"):
+		build, talents := "holy_testing", "00500502103-33505003030121531"
+		if h.Spec == "Discipline" {
+			build, talents = "disc_testing", "005005031330011531-335020030301"
+		}
+		player = buildPlayer(t, "../../../ui/specs/priest/healer/builds/"+build+".build.json")
+		player.TalentsString = talents
+	case h.Class == "Paladin" && h.Spec == "Holy":
+		player = buildPlayer(t, "../../../ui/specs/paladin/holy/builds/holy_testing.build.json")
+		player.TalentsString = "55320015022101251-503020005001"
+	default:
+		return nil
+	}
+	player.Name = fmt.Sprintf("%s %s %d", h.Spec, h.Class, h.Player)
+	player.Equipment = loggedGear(h)
+	if player.BonusStats == nil {
+		player.BonusStats = &proto.UnitStats{Stats: make([]float64, len(proto.Stat_name))}
+	}
+	if h.Class != "Shaman" {
+		b, err := protojson.Marshal(player.Rotation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := raid1Target.ReplaceAllString(string(b), `"target":{"type":"MostInjuredFriendlyTarget"}`)
+		text = randomFriendly.ReplaceAllString(text, `"target":{"type":"MostInjuredFriendlyTarget"}`)
+		player.Rotation = &proto.APLRotation{}
+		if err := protojson.Unmarshal([]byte(text), player.Rotation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return player
+}
+
+var randomFriendly = regexp.MustCompile(`"target":\s*\{\s*"type":\s*"RandomFriendlyTarget"\s*\}`)
+
+// The "player" of a UI build file.
+func buildPlayer(t *testing.T, path string) *proto.Player {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var build struct {
+		Player json.RawMessage `json:"player"`
+	}
+	if err := json.Unmarshal(data, &build); err != nil {
+		t.Fatal(err)
+	}
+	player := &proto.Player{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(build.Player, player); err != nil {
+		t.Fatal(err)
+	}
+	return player
+}
+
+// A logged healer's gear in the sim's slot order. The log's slots run head, neck, shoulder, shirt, chest, waist,
+// legs, feet, wrist, hands, finger, finger, trinket, trinket, back, main hand, off hand, ranged, tabard.
+func loggedGear(h *proto.HealingTimeline_Healer) *proto.EquipmentSpec {
+	order := []int{0, 1, 2, 14, 4, 8, 9, 5, 6, 7, 10, 11, 12, 13, 15, 16, 17}
+	gear := &proto.EquipmentSpec{}
+	for _, slot := range order {
+		item := &proto.ItemSpec{}
+		if slot < len(h.Items) && h.Items[slot] != 0 && core.GetItemByID(h.Items[slot]) != nil {
+			item.Id = h.Items[slot]
+			if slot < len(h.Enchants) && h.Enchants[slot] != 0 && core.GetEnchantByEffectID(h.Enchants[slot]) != nil {
+				item.Enchant = h.Enchants[slot]
+			}
+		}
+		gear.Items = append(gear.Items, item)
+	}
+	return gear
+}
+
+// One logged fight with the other healers simulated, then with only the healer: each simulated player's HPS,
+// overheal and chance of death, and the logged healing the replay still plays. SCRATCH_TIMELINE, SCRATCH_GEAR.
+func TestReplayHealers(t *testing.T) {
+	iters := int32(300)
+	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
+		fmt.Sscanf(v, "%d", &iters)
+	}
+	for _, solo := range []string{"", "1"} {
+		os.Setenv("SCRATCH_SOLO_HEALER", solo)
+		req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", selfSave(t, 10622, "50%"), 0, 0, iters), map[string]float64{})
+		res := core.RunRaidSim(req)
+		if res.Error != nil {
+			t.Fatal(res.Error.Message)
+		}
+		fmt.Printf("  %s (%.0f s, %d other healers simulated)\n", map[string]string{"": "healers simulated", "1": "only you simulated"}[solo],
+			req.Encounter.Duration, len(req.Encounter.Targets[0].HealingTimeline.Healers))
+		for pi, party := range res.RaidMetrics.Parties {
+			for si, p := range party.Players {
+				cfg := req.Raid.Parties[pi]
+				if si >= len(cfg.Players) || cfg.Players[si].Class == proto.Class_ClassUnknown || p.Hps == nil || p.Hps.Avg == 0 && p.ChanceOfDeath == 0 {
+					continue
+				}
+				name := cfg.Players[si].Name
+				if pi == 0 && si == 0 {
+					name = "you (resto shaman)"
+				}
+				fmt.Printf("    %-28s %7.1f HPS %5.1f%% dead\n", name, p.Hps.Avg, 100*p.ChanceOfDeath)
+			}
+		}
+	}
+	os.Unsetenv("SCRATCH_SOLO_HEALER")
 }

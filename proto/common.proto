@@ -720,6 +720,18 @@ message HealingTimeline {
 	repeated Spot positions = 8;
 	repeated Cast prayer_of_mending_casts = 9;
 	int32 replaced_player = 10; // The healer the sim plays: their heals are left out and the sim's own take their place.
+	// Another healer of the fight, as the log has them at the pull.
+	message Healer {
+		int32 player = 1;
+		string class = 2; // As the log names it: Priest, Paladin, Druid, Shaman.
+		string spec = 3; // As the log names it: Holy, Discipline, Restoration.
+		repeated int32 items = 4; // Item id by inventory slot, head first (slot 1 at index 0); 0 for empty.
+		repeated int32 enchants = 5; // Permanent enchant id by the same slots.
+	}
+	// The fight's other healers. The replay simulates, besides the sim's healer, the raid's next players in this
+	// order (each in the place of that logged healer, whose heals then come from the sim); the ones past the raid's
+	// players keep their logged heals.
+	repeated Healer healers = 11;
 }
 
 message Encounter {

@@ -8,11 +8,14 @@ import (
 	"github.com/wowsims/forever/sim/core/spelldata"
 )
 
-// The dummy roster and the shaman itself, last, represent allies. Known health deficits take priority; equal
+// The dummy roster, the raid's other players and the shaman itself, last, represent allies. Known health deficits take priority; equal
 // deficits and untracked health use roster order. In a fight that places units, a jump reaches only an ally within
 // chainHealJumpYards of the last one healed, and the chain ends early when none is.
 func (shaman *Shaman) RegisterChainHeal() {
-	allies := append(core.MapSlice(shaman.Env.Raid.GetTargetDummies(), func(dummy *core.TargetDummy) *core.Unit { return &dummy.Unit }), &shaman.Unit)
+	allies := shaman.Env.Raid.HealTargets(&shaman.Unit)
+	if !slices.Contains(allies, &shaman.Unit) {
+		allies = append(allies, &shaman.Unit)
+	}
 	spellData.ChainHeal.Each(func(_ int32, row *spelldata.Spell) {
 		heal := row.HealEffect()
 		config := shaman.healConfig(row)
