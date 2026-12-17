@@ -2043,15 +2043,17 @@ func TestReplayHealers(t *testing.T) {
 	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
 		fmt.Sscanf(v, "%d", &iters)
 	}
-	for _, solo := range []string{"", "1"} {
-		os.Setenv("SCRATCH_SOLO_HEALER", solo)
-		req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", selfSave(t, 10622, "50%"), 0, 0, iters), map[string]float64{})
+	for _, mode := range []struct {
+		name, solo string
+		move       float64
+	}{{"healers simulated, moving as logged", "", 1}, {"healers simulated, standing still", "", 0}, {"only you simulated, moving as logged", "1", 1}} {
+		os.Setenv("SCRATCH_SOLO_HEALER", mode.solo)
+		req := replayFight(t, scratchRequest(t, "-2552000100002-3530003315013151", selfSave(t, 10622, "50%"), 0, 0, iters), map[string]float64{"Healers move as logged": mode.move})
 		res := core.RunRaidSim(req)
 		if res.Error != nil {
 			t.Fatal(res.Error.Message)
 		}
-		fmt.Printf("  %s (%.0f s, %d other healers simulated)\n", map[string]string{"": "healers simulated", "1": "only you simulated"}[solo],
-			req.Encounter.Duration, len(req.Encounter.Targets[0].HealingTimeline.Healers))
+		fmt.Printf("  %s (%.0f s, %d other healers simulated)\n", mode.name, req.Encounter.Duration, len(req.Encounter.Targets[0].HealingTimeline.Healers))
 		for pi, party := range res.RaidMetrics.Parties {
 			for si, p := range party.Players {
 				cfg := req.Raid.Parties[pi]

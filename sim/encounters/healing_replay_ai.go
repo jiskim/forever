@@ -1,6 +1,7 @@
 package encounters
 
 import (
+	"math"
 	"sort"
 	"time"
 
@@ -35,6 +36,8 @@ func addHealingReplayAI() {
 				{Label: "Prayer of Mending jump delay (s)", Tooltip: "From a proc to the next holder; 0.34 s in the logs measured", InputType: proto.InputType_Number, NumberValue: 0.34},
 				{Label: "Healer takes its hits", Tooltip: "The replaced player's hits land on the sim healer, its own armor on the physical ones, and the others' heals on it too; it dies at 0 health and stops", InputType: proto.InputType_Bool, BoolValue: true},
 				{Label: "Healer damage variation %", Tooltip: "Each iteration scales the healer's hits by a random factor this far either side of 1, so the chance of death moves smoothly with Stamina and armor", InputType: proto.InputType_Number, NumberValue: 15},
+				{Label: "Healers move as logged", Tooltip: "Where the log has a simulated healer cover ground between two spots, it walks that long at run speed before the second, and casts only instants meanwhile; a cast under way finishes first", InputType: proto.InputType_Bool, BoolValue: true},
+				{Label: "Movement threshold (yards)", Tooltip: "Steps shorter than this between two logged spots are taken as standing still: the log's positions jitter", InputType: proto.InputType_Number, NumberValue: 2},
 			},
 		},
 		AI: func() core.TargetAI { return &HealingReplayAI{} },
@@ -49,7 +52,7 @@ const prayerOfMendingCharges = 5
 
 type replayEvent struct {
 	t    time.Duration
-	kind int // replayHit, replayHeal, replaySpot or replayMendingCast
+	kind int // replayHit, replayHeal, replaySpot, replayMendingCast or replayMove
 	i    int // Index into the timeline's list of that kind.
 }
 
@@ -58,7 +61,16 @@ const (
 	replayMendingCast
 	replayHit
 	replayHeal
+	replayMove
 )
+
+// Logged players walk at run speed: 7 yards a second.
+const replayRunSpeed = 7.0
+
+type replayWalk struct {
+	unit     *core.Unit
+	duration time.Duration
+}
 
 type mendingJump struct {
 	at      time.Duration
@@ -91,6 +103,8 @@ type HealingReplayAI struct {
 	healerScale     float64                          // This iteration's factor on the healer's hits.
 	hitSpells       map[core.SpellSchool]*core.Spell // By the logged school mask; 0 for a hit dealt as it landed.
 
+	walks []replayWalk // The simulated healers' logged moves, by event index.
+
 	next          int
 	started       bool
 	holder        *core.Unit
@@ -114,6 +128,8 @@ func (ai *HealingReplayAI) Initialize(target *core.Target, config *proto.Target)
 	ai.mendingDelay = core.DurationFromSeconds(max(0, num(4, 0.34)))
 	ai.healerHit = len(in) <= 5 || in[5].BoolValue
 	ai.healerVariation = min(1, max(0, num(6, 15))/100)
+	moveAsLogged := len(in) <= 7 || in[7].BoolValue
+	moveThreshold := max(0, num(8, 2))
 
 	env := target.Env
 	env.EffectiveHealingOnly = true
@@ -250,6 +266,27 @@ func (ai *HealingReplayAI) Initialize(target *core.Target, config *proto.Target)
 			add(s.T, replaySpot, i)
 		}
 	}
+	if moveAsLogged {
+		// A step of d yards between two spots is a walk of d / run speed seconds that ends at the second spot,
+		// not before the first. Sparse spots leave the walk at the end of the gap.
+		last := map[int32]*proto.HealingTimeline_Spot{}
+		for _, s := range tl.Positions {
+			unit := ai.units[s.Player]
+			if !ai.isSim[unit] {
+				continue
+			}
+			if prev := last[s.Player]; prev != nil {
+				if d := math.Hypot(s.X-prev.X, s.Y-prev.Y); d >= max(moveThreshold, 0.01) {
+					start := max(prev.T, s.T-d/replayRunSpeed)
+					if s.T > start {
+						ai.walks = append(ai.walks, replayWalk{unit: unit, duration: core.DurationFromSeconds(s.T - start)})
+						add(start, replayMove, len(ai.walks)-1)
+					}
+				}
+			}
+			last[s.Player] = s
+		}
+	}
 	if ai.mending {
 		for i, c := range tl.PrayerOfMendingCasts {
 			if !ai.simIDs[c.Source] { // A simulated priest casts its own.
@@ -345,6 +382,26 @@ func (ai *HealingReplayAI) apply(sim *core.Simulation, e replayEvent) {
 			unit.GainHealth(sim, amount, ai.metrics[unit][h.Ability])
 		}
 		ai.trigger(sim, unit)
+	case replayMove:
+		walk := ai.walks[e.i]
+		unit := walk.unit
+		if unit.Metrics.Died {
+			return
+		}
+		if unit.Hardcast.Expires > sim.CurrentTime && !unit.Hardcast.CanMove {
+			// A cast under way finishes, then the walk takes the time it took in the log.
+			sim.AddPendingAction(core.NewDelayedAction(core.DelayedActionOptions{
+				DoAt:     unit.Hardcast.Expires,
+				Priority: core.ActionPriorityPrePull + 1,
+				OnAction: func(sim *core.Simulation) {
+					if !unit.Metrics.Died {
+						unit.MoveDurationByHand(walk.duration, sim)
+					}
+				},
+			}))
+			return
+		}
+		unit.MoveDurationByHand(walk.duration, sim)
 	case replayMendingCast:
 		c := tl.PrayerOfMendingCasts[e.i]
 		// A recast takes the charges off the holder (EV-0242); a jump already under way still lands, as logged.
