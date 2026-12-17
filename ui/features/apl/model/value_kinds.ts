@@ -54,6 +54,7 @@ import {
 	APLValueEncounterInArea,
 	APLValueEnergyTimeToTarget,
 	APLValueFiveSecondRuleRemaining,
+	APLValueIncomingHeal,
 	APLValueFrontOfTarget,
 	APLValueGCDIsReady,
 	APLValueGCDTimeToReady,
@@ -862,6 +863,19 @@ export const valueKinds: { [f in ValidAPLValueKind]: ValueKindModel<APLValueImpl
 			}),
 			booleanFieldConfig('perMana', i18n.t('rotation_tab.apl.values.spell_effective_heal.per_mana.label'), {
 				labelTooltip: i18n.t('rotation_tab.apl.values.spell_effective_heal.per_mana.tooltip'),
+			}),
+		],
+	}),
+	incomingHeal: inputBuilder({
+		label: i18n.t('rotation_tab.apl.values.incoming_heal.label'),
+		submenu: ['spell'],
+		shortDescription: i18n.t('rotation_tab.apl.values.incoming_heal.tooltip'),
+		newValue: APLValueIncomingHeal.create,
+		includeIf: (player: Player<any>, isPrepull: boolean) => !isPrepull && player.getPlayerSpec().isHealingSpec,
+		fields: [
+			unitFieldConfig('targetUnit', 'players'),
+			booleanFieldConfig('netMissing', i18n.t('rotation_tab.apl.values.incoming_heal.net_missing.label'), {
+				labelTooltip: i18n.t('rotation_tab.apl.values.incoming_heal.net_missing.tooltip'),
 			}),
 		],
 	}),

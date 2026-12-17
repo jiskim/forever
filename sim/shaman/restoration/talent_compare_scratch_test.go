@@ -2070,3 +2070,147 @@ func TestReplayHealers(t *testing.T) {
 	}
 	os.Unsetenv("SCRATCH_SOLO_HEALER")
 }
+
+func manaAbove(pct int) string {
+	return fmt.Sprintf(`{"cmp":{"op":"OpGt","lhs":{"currentManaPercent":{}},"rhs":{"const":{"val":"%d%%"}}}}`, pct)
+}
+
+// The rotation with a Lesser Healing Wave (rank 6) line before Chain Heal, cast on the most injured when cond holds.
+func withLesserHealingWave(t *testing.T, cond string) *proto.APLRotation {
+	return withLesserHealingWaveRank(t, 10468, cond)
+}
+
+func withLesserHealingWaveRank(t *testing.T, spell int32, cond string) *proto.APLRotation {
+	return withLesserHealingWaveLines(t, []int32{spell}, []string{cond})
+}
+
+// Lesser Healing Wave's ranks and their average heal with the user's gear, crits included (measured on the
+// Ancient of Decay replay; ranks 1 and 2 lose most of their healing power to the downranking rule).
+var lesserHealingWaveRanks = []struct {
+	id   int32
+	heal float64
+}{{10468, 1631}, {10467, 1324}, {10466, 1053}, {8010, 726}, {8008, 450}}
+
+// The highest Lesser Healing Wave rank whose heal (90% of its average) fits in the most injured's missing health
+// less the heals others are casting on them, when cond also holds.
+func withDownrankedLesserHealingWave(t *testing.T, cond string) *proto.APLRotation {
+	const mi = `{"type":"MostInjuredFriendlyTarget"}`
+	var spells []int32
+	var conds []string
+	for _, r := range lesserHealingWaveRanks {
+		fits := fmt.Sprintf(`{"cmp":{"op":"OpGe","lhs":{"incomingHeal":{"targetUnit":%s,"netMissing":true}},"rhs":{"const":{"val":"%.0f"}}}}`, mi, 0.9*r.heal)
+		if cond != "" {
+			fits = `{"and":{"vals":[` + cond + `,` + fits + `]}}`
+		}
+		spells = append(spells, r.id)
+		conds = append(conds, fits)
+	}
+	return withLesserHealingWaveLines(t, spells, conds)
+}
+
+// The rotation with Lesser Healing Wave lines before Chain Heal, each cast on the most injured when its condition holds.
+func withLesserHealingWaveLines(t *testing.T, spells []int32, conds []string) *proto.APLRotation {
+	rot := selfSave(t, 10622, "50%")
+	var items []*proto.APLListItem
+	for i, spell := range spells {
+		line := fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":%d},"target":{"type":"MostInjuredFriendlyTarget"}},"condition":%s}}`, spell, conds[i])
+		item := &proto.APLListItem{}
+		if err := protojson.Unmarshal([]byte(line), item); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, item)
+	}
+	last := len(rot.PriorityList) - 1 // Chain Heal on the most injured.
+	rot.PriorityList = append(rot.PriorityList[:last], append(items, rot.PriorityList[last:]...)...)
+	return rot
+}
+
+// Lesser Healing Wave on a lone injured player when it fits after the heals others are casting on them.
+// SCRATCH_TIMELINES, SCRATCH_GEAR, SCRATCH_ITERS (default 500), SCRATCH_PARALLEL (default CPUs).
+func TestReplayLesserHealingWave(t *testing.T) {
+	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
+	if len(paths) == 0 {
+		t.Fatal("set SCRATCH_TIMELINES")
+	}
+	sort.Strings(paths)
+	iters := int32(500)
+	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
+		fmt.Sscanf(v, "%d", &iters)
+	}
+	parallel := runtime.NumCPU()
+	if v := os.Getenv("SCRATCH_PARALLEL"); v != "" {
+		fmt.Sscanf(v, "%d", &parallel)
+	}
+	const mi = `{"type":"MostInjuredFriendlyTarget"}`
+	lone := `{"cmp":{"op":"OpLt","lhs":{"injuredInChainRange":{"targetUnit":` + mi + `,"minMissing":500}},"rhs":{"const":{"val":"2"}}}}`
+	// Room for the whole heal after the heals others are casting: about 90% of its average with the user's gear
+	// (rank 6 heals 1631 on average crits included, rank 4 1053). Blind: the missing health alone.
+	room := func(min int) string {
+		return fmt.Sprintf(`{"cmp":{"op":"OpGe","lhs":{"incomingHeal":{"targetUnit":%s,"netMissing":true}},"rhs":{"const":{"val":"%d"}}}}`, mi, min)
+	}
+	fits, fitsRank4 := room(1300), room(850)
+	fitsBlind := `{"cmp":{"op":"OpGe","lhs":{"math":{"op":"OpAdd","lhs":{"incomingHeal":{"targetUnit":` + mi + `,"netMissing":true}},"rhs":{"incomingHeal":{"targetUnit":` + mi + `}}}},"rhs":{"const":{"val":"1300"}}}}`
+	rotations := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"A: current (no Lesser Healing Wave)", selfSave(t, 10622, "50%")},
+		{"B: LHW on a lone injured, if it fits", withLesserHealingWave(t, `{"and":{"vals":[`+lone+`,`+fits+`]}}`)},
+		{"C: same, blind to incoming heals", withLesserHealingWave(t, `{"and":{"vals":[`+lone+`,`+fitsBlind+`]}}`)},
+		{"D: LHW whenever it fits", withLesserHealingWave(t, fits)},
+		{"E: B with rank 4 (cheaper)", withLesserHealingWaveRank(t, 10466, `{"and":{"vals":[`+lone+`,`+fitsRank4+`]}}`)},
+		{"F: B only above 70% mana", withLesserHealingWave(t, `{"and":{"vals":[`+lone+`,`+fits+`,`+manaAbove(70)+`]}}`)},
+		{"G: B only above 40% mana", withLesserHealingWave(t, `{"and":{"vals":[`+lone+`,`+fits+`,`+manaAbove(40)+`]}}`)},
+		{"H: downranked LHW on a lone injured", withDownrankedLesserHealingWave(t, lone)},
+		{"I: H only above 70% mana", withDownrankedLesserHealingWave(t, `{"and":{"vals":[`+lone+`,`+manaAbove(70)+`]}}`)},
+		{"J: downranked LHW whenever it fits", withDownrankedLesserHealingWave(t, "")},
+	}
+	healing := make([]float64, len(rotations))
+	others := make([]float64, len(rotations))
+	var total float64
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failure string
+	slots := make(chan struct{}, max(1, parallel))
+	for _, path := range paths {
+		for i, r := range rotations {
+			req := replayFightFile(t, scratchRequest(t, "-2552000100002-3530003315013151", r.rot, 0, 0, iters), map[string]float64{"Healer takes its hits": 0}, path)
+			if i == 0 {
+				total += req.Encounter.Duration
+			}
+			slots <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer func() { <-slots; wg.Done() }()
+				res := core.RunRaidSim(req)
+				mu.Lock()
+				defer mu.Unlock()
+				if res.Error != nil {
+					failure = res.Error.Message
+					return
+				}
+				d := req.Encounter.Duration
+				for pi, party := range res.RaidMetrics.Parties {
+					for si, p := range party.Players {
+						if p.Hps == nil {
+							continue
+						}
+						if pi == 0 && si == 0 {
+							healing[i] += d * p.Hps.Avg
+						} else if si < len(req.Raid.Parties[pi].Players) && req.Raid.Parties[pi].Players[si].Class != proto.Class_ClassUnknown {
+							others[i] += d * p.Hps.Avg
+						}
+					}
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	if failure != "" {
+		t.Fatal(failure)
+	}
+	fmt.Printf("  %d fights, %.0f s\n  %-38s %14s %9s %20s\n", len(paths), total, "", "your healing", "change", "other healers' total")
+	for i, r := range rotations {
+		fmt.Printf("  %-38s %14.0f %+8.2f%% %20.0f\n", r.name, healing[i], 100*(healing[i]/healing[0]-1), others[i])
+	}
+}

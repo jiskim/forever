@@ -172,8 +172,11 @@ type Spell struct {
 	// Optional field. Calculates expected average damage.
 	expectedInitialDamageInternal ExpectedDamageCalculator
 	expectedEffectiveHealing      func(sim *Simulation, target *Unit, spell *Spell) float64
-	expectedTickDamageInternal    ExpectedDamageCalculator
-	expecting                     bool // While an expected-damage call runs: BonusVariance and WholeHitVariance do not roll.
+	// Its direct heals so far, overheal included, over all iterations: what an incoming-heals estimate takes for
+	// a spell that states no expected heal.
+	directHealTotal, directHealCount float64
+	expectedTickDamageInternal       ExpectedDamageCalculator
+	expecting                        bool // While an expected-damage call runs: BonusVariance and WholeHitVariance do not roll.
 
 	// The current or most recent cast data.
 	CurCast Cast

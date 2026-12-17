@@ -2069,6 +2069,14 @@
 					"label": "Current Mana",
 					"tooltip": "Amount of currently available Mana of the unit."
 				},
+				"incoming_heal": {
+					"label": "Incoming Heal",
+					"tooltip": "The heals the raid's other players are casting on the target, as an incoming-heals addon shows them.",
+					"net_missing": {
+						"label": "Missing health less incoming",
+						"tooltip": "The target's missing health less those heals instead, never below 0: the room left for another heal."
+					}
+				},
 				"five_second_rule_remaining": {
 					"label": "Five Second Rule Remaining",
 					"tooltip": "Time until Spirit mana regen resumes after the last mana spent; 0 while it regenerates."

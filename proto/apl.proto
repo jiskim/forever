@@ -263,6 +263,7 @@ APLValueWarlockAssignedCurseIsActive warlock_assigned_curse_is_active = 59;
 		APLValueInjuredInChainRange injured_in_chain_range = 151;
 		APLValueSpellEffectiveHeal spell_effective_heal = 152;
 		APLValueFiveSecondRuleRemaining five_second_rule_remaining = 153;
+		APLValueIncomingHeal incoming_heal = 154;
 
 		// Variable reference
 		APLValueVariableRef variable_ref = 111;
@@ -570,6 +571,13 @@ message APLValueCurrentHealthPercent {
 // takes the target, then each time the most injured player not yet reached within jump_yards of the last one, as
 // Chain Heal's bounces do. Players whose health the fight does not track count as injured; so does everyone in reach
 // in a fight that places nobody.
+// The heals the raid's other players are casting on the target, as an incoming-heals addon shows them: each cast
+// under way counts the spell's expected heal, or its average heal so far where it states none.
+message APLValueIncomingHeal {
+    UnitReference target_unit = 1;
+    // The target's missing health less those heals instead, never below 0: the room left for another heal.
+    bool net_missing = 2;
+}
 message APLValueInjuredInChainRange {
     UnitReference target_unit = 1;
     int32 max_targets = 2; // 0 for Chain Heal's 3.

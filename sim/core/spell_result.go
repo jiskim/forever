@@ -948,6 +948,10 @@ func (spell *Spell) dealHealingInternal(sim *Simulation, isPeriodic bool, result
 		spell.SpellMetrics[result.Target.UnitIndex].TotalCritHealing += result.Damage
 	}
 	spell.SpellMetrics[result.Target.UnitIndex].TotalHealing += result.Damage
+	if !isPeriodic {
+		spell.directHealTotal += result.Damage
+		spell.directHealCount++
+	}
 	// Only the health the heal restores makes threat, ThreatPerHealingDone a point, split between the
 	// enemies in combat.
 	healed := result.Damage
