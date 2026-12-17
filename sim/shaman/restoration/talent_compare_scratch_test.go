@@ -1895,6 +1895,9 @@ func TestReplayConsumables(t *testing.T) {
 		{"Sunny Tea for Sage's Tea", func(c *proto.ConsumesSpec) { c.FoodId = sunnyTea }, 0},
 		{"Bat Hachee for Sage's Tea", func(c *proto.ConsumesSpec) { c.FoodId = batHachee }, 0},
 		{"Superior Mana Potion for Major", func(c *proto.ConsumesSpec) { c.ResourcePotId = 13443 }, 0},
+		// A shadow priest's Dark Inspiration (5/5: +15% Spirit, up nearly all the time from Mind Flay) on the
+		// user's 232 raid Spirit, as flat Spirit.
+		{"in a shadow priest's group (+35 Spirit)", nil, 0},
 	}
 	// SCRATCH_VARIANTS: only the variants whose name starts with one of these (comma separated), besides the
 	// first two, which the others are measured against.
@@ -1927,6 +1930,9 @@ func TestReplayConsumables(t *testing.T) {
 			}
 			player.Consumables = c
 			player.BonusStats.Stats[proto.Stat_StatHealingPower] += v.heal
+			if strings.HasPrefix(v.name, "in a shadow priest's group") {
+				player.BonusStats.Stats[proto.Stat_StatSpirit] += 35
+			}
 			if i == 0 {
 				total += req.Encounter.Duration
 			}
@@ -2220,5 +2226,129 @@ func TestReplayLesserHealingWave(t *testing.T) {
 	fmt.Printf("  %d fights, %.0f s\n  %-38s %14s %9s %20s\n", len(paths), total, "", "your healing", "change", "other healers' total")
 	for i, r := range rotations {
 		fmt.Printf("  %-38s %14.0f %+8.2f%% %20.0f\n", r.name, healing[i], 100*(healing[i]/healing[0]-1), others[i])
+	}
+}
+
+// The rotation with the Chain Heal on the most injured (its last line, rank 2) cast at other ranks: always one rank,
+// or the cheaper rank 1 when mana is low or when the most injured misses little. Rank 1 (taught at 40) keeps 85% of
+// healing power under Forever's downranking rule, ranks 2 and 3 all of it.
+func chainHealRanks(t *testing.T, lines ...string) *proto.APLRotation {
+	rot := selfSave(t, 10622, "50%")
+	last := len(rot.PriorityList) - 1
+	var items []*proto.APLListItem
+	for _, line := range lines {
+		item := &proto.APLListItem{}
+		if err := protojson.Unmarshal([]byte(line), item); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, item)
+	}
+	rot.PriorityList = append(rot.PriorityList[:last], items...)
+	return rot
+}
+
+func chainHealLine(rank int32, cond string) string {
+	if cond == "" {
+		return fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":%d},"target":{"type":"MostInjuredFriendlyTarget"}}}}`, rank)
+	}
+	return fmt.Sprintf(`{"action":{"castFriendlySpell":{"spellId":{"spellId":%d},"target":{"type":"MostInjuredFriendlyTarget"}},"condition":%s}}`, rank, cond)
+}
+
+// Whether more healing power makes downranking Chain Heal pay: total healing over the fights for each rank choice,
+// at the gear's healing power and with SCRATCH_HEAL_STEPS more (default "0,100,200"). The user's consumables.
+func TestReplayChainHealRanksByHealingPower(t *testing.T) {
+	paths, _ := filepath.Glob(os.Getenv("SCRATCH_TIMELINES"))
+	if len(paths) == 0 {
+		t.Fatal("set SCRATCH_TIMELINES")
+	}
+	sort.Strings(paths)
+	iters := int32(500)
+	if v := os.Getenv("SCRATCH_ITERS"); v != "" {
+		fmt.Sscanf(v, "%d", &iters)
+	}
+	parallel := runtime.NumCPU()
+	if v := os.Getenv("SCRATCH_PARALLEL"); v != "" {
+		fmt.Sscanf(v, "%d", &parallel)
+	}
+	steps := []float64{0, 100, 200}
+	if v := os.Getenv("SCRATCH_HEAL_STEPS"); v != "" {
+		steps = nil
+		for _, f := range strings.Split(v, ",") {
+			var x float64
+			fmt.Sscanf(f, "%g", &x)
+			steps = append(steps, x)
+		}
+	}
+	const mi = `{"type":"MostInjuredFriendlyTarget"}`
+	missing := func(min int) string {
+		return fmt.Sprintf(`{"cmp":{"op":"OpGe","lhs":{"incomingHeal":{"targetUnit":%s,"netMissing":true}},"rhs":{"const":{"val":"%d"}}}}`, mi, min)
+	}
+	rotations := []struct {
+		name string
+		rot  *proto.APLRotation
+	}{
+		{"rank 2 (current)", chainHealRanks(t, chainHealLine(10622, ""))},
+		{"rank 1", chainHealRanks(t, chainHealLine(1064, ""))},
+		{"rank 3", chainHealRanks(t, chainHealLine(10623, ""))},
+		{"rank 2, rank 1 below 50% mana", chainHealRanks(t, chainHealLine(10622, manaAbove(50)), chainHealLine(1064, ""))},
+		{"rank 2, rank 1 below 30% mana", chainHealRanks(t, chainHealLine(10622, manaAbove(30)), chainHealLine(1064, ""))},
+		{"rank 2 if 1000+ missing, else 1", chainHealRanks(t, chainHealLine(10622, missing(1000)), chainHealLine(1064, ""))},
+		{"rank 3 if 1500+ missing, 2 if 1000+, else 1", chainHealRanks(t, chainHealLine(10623, missing(1500)), chainHealLine(10622, missing(1000)), chainHealLine(1064, ""))},
+	}
+	consumes := &proto.ConsumesSpec{FlaskId: 13511, ResourcePotId: 13444, ConjuredId: 12662,
+		ElixirIds: []int32{250338, 250341}, FoodId: 249870, ExtraIds: []int32{18284}, MhImbueId: 20747}
+	healing := make([][]float64, len(steps))
+	for s := range steps {
+		healing[s] = make([]float64, len(rotations))
+	}
+	var total float64
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failure string
+	slots := make(chan struct{}, max(1, parallel))
+	for _, path := range paths {
+		for s, step := range steps {
+			for i, r := range rotations {
+				req := replayFightFile(t, scratchRequest(t, "-2552000100002-3530003315013151", r.rot, 0, 0, iters), map[string]float64{"Healer takes its hits": 0}, path)
+				player := req.Raid.Parties[0].Players[0]
+				player.Consumables = googleProto.Clone(consumes).(*proto.ConsumesSpec)
+				if player.BonusStats == nil {
+					player.BonusStats = &proto.UnitStats{Stats: make([]float64, len(proto.Stat_name))}
+				}
+				player.BonusStats.Stats[proto.Stat_StatHealingPower] += step
+				if s == 0 && i == 0 {
+					total += req.Encounter.Duration
+				}
+				slots <- struct{}{}
+				wg.Add(1)
+				go func() {
+					defer func() { <-slots; wg.Done() }()
+					res := core.RunRaidSim(req)
+					mu.Lock()
+					defer mu.Unlock()
+					if res.Error != nil {
+						failure = res.Error.Message
+						return
+					}
+					healing[s][i] += req.Encounter.Duration * res.RaidMetrics.Parties[0].Players[0].Hps.Avg
+				}()
+			}
+		}
+	}
+	wg.Wait()
+	if failure != "" {
+		t.Fatal(failure)
+	}
+	fmt.Printf("  %d fights, %.0f s; total healing, and the change against rank 2 at the same healing power\n  %-44s", len(paths), total, "")
+	for _, step := range steps {
+		fmt.Printf(" %21s", fmt.Sprintf("+%.0f healing power", step))
+	}
+	fmt.Println()
+	for i, r := range rotations {
+		fmt.Printf("  %-44s", r.name)
+		for s := range steps {
+			fmt.Printf(" %12.0f %+7.2f%%", healing[s][i], 100*(healing[s][i]/healing[s][0]-1))
+		}
+		fmt.Println()
 	}
 }
