@@ -71,6 +71,9 @@ The four `ProcChanceSource` shapes, the decoder, the proc-chance talents and eve
   item's chance-on-hit effects and combat enchants from hearing Shield Slam, Shield Bash, Thunder Clap and Sweeping
   Strikes' copied hit 12723. Equip procs still hear them, and auto attacks are exempt, so a wand's shots cast weapon
   procs. The rulings are in `references/rulings.md`.
+- **A druid in Cat, Bear or Dire Bear Form casts weapon procs off the paw's white swing only** (R-0064). Its form
+  abilities and Windfury Totem hits cast none while `FeralCombatEnabled` is on. Equip procs and Windfury Totem still
+  hear form specials.
 - **A Windfury Totem hit is a main-hand swing to a spell's melee swing bit** (`HearsCountedSwings`, EV-0136), though
   its mask is a main-hand special's. A `core.ProcTrigger` typed by hand on white hits does not hear it until it sets
   that field. A handler that tells swings apart by mask checks `core.SpellFlagCountsAsSwing` too.
@@ -141,9 +144,10 @@ The four `ProcChanceSource` shapes, the decoder, the proc-chance talents and eve
     A hand-kept rate's `Source` is one of those four, and the generator refuses any other. A gear rate kept as a literal
     in the sim gets no notice.
 
-- **The gear tab states the rate the sim rolls** from the `proc_rate` `gen_db` writes on each item and enchant in
-  `db.json` and the database's `set_bonus_proc_rates` (`proto/ui.proto`). The sim never reads them. For hand-written
-  gear the generator reads the rate from its rows (`shippedRateInputs` and `knownRates` in
+- **The gear tab and the item tooltips state the rate the sim rolls** from the `proc_rate` `gen_db` writes on each item
+  and enchant in `db.json` and the database's `set_bonus_proc_rates` (`proto/ui.proto`). The sim never reads them. A
+  tooltip writes the rate after the line of each spell in the rate's `spells`, with its ICD and its factor. For
+  hand-written gear the generator reads the rate from its rows (`shippedRateInputs` and `knownRates` in
   `tools/database/gen_effects.go`). The proc rows are:
     - an item's chance-on-hit entry or equip spell with proc flags
     - an enchant's proc slot
@@ -155,7 +159,8 @@ The four `ProcChanceSource` shapes, the decoder, the proc-chance talents and eve
     - the row's procs per minute or chance
 
     A piece whose rows disagree or state none shows no rate. So does one whose tooltip prints the chance as a fraction
-    of the column (`${$h/2}%`, The Lion Horn of Stormwind).
+    of the column (`${$h/2}%`), unless its `gear_proc_rates.go` row states the rate (The Lion Horn of Stormwind).
+    If the rates' spells state different ICDs, the rate names no spells, and no tooltip line shows it.
 
 - **Hand-written code that rolls something the game files do not state takes a row** in
   `tools/database/overrides/gear_proc_rates.go`. The rows cover code that:
@@ -168,10 +173,13 @@ The four `ProcChanceSource` shapes, the decoder, the proc-chance talents and eve
     spell's one procs per minute rate (Highborne Research Tablet, Scented Runewood Brooch).
 
     A row with no `Kind` leaves the gear with no rate and may leave `Source` empty. A row with a `Kind` states its
-    `Rate`, with the status its `Source` gives (`tooltip` is the game files'). Gear listed unvalidated or missing its
-    effect still shows none. The test refuses a `Kind` on gear whose tooltip prints a fraction of the column. The row's
-    `Reason` names what the code rolls. Without the row the gear tab shows a number the sim does not roll, and no test
-    fails. `wowsims-review` step 4 checks for it.
+    `Rate`, with the status its `Source` gives (`tooltip` is the game files'). The comments on the `GearProcRate`
+    struct describe its other fields: `Spell`, `Versus` and `Area`.
+
+    Gear listed unvalidated still shows its unvalidated rate, with the row's factor where the two rates agree. Gear
+    missing its effect shows none. The test refuses a `Kind` with no factor on gear whose tooltip prints a fraction of
+    the column. The row's `Reason` names what the code rolls. Without the row the gear tab shows a number the sim does
+    not roll, and no test fails. `wowsims-review` step 4 checks for it.
 
 - **The class `.results` never move on a proc rate**: `wowsims-testing` `## Proving a claim at runtime`.
 - **A measured rate that disagrees with the tooltip** is decided by `wowsims-spells`

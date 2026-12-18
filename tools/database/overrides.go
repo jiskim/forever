@@ -79,6 +79,7 @@ var EffectFloorExemptions = map[int32]string{
 	5752:   "Wyvern Tailspike: melee players wear it for the Poison proc (EV-0153)",
 	7284:   "Red Whelp Gloves: melee players wear them for the Firebolt proc (EV-0177)",
 	9449:   "Manual Crowd Pummeler: a level 60 melee swaps it in for its on-use attack speed",
+	279895: "Ironforge Greathammer: melee players wear it for the Firebolt proc (EV-0136)",
 	282703: "Needletooth's Needletooth: melee players wear it for the Puncture proc (EV-0183)",
 }
 
@@ -1430,7 +1431,7 @@ var EnchantAllowList = []int32{
 var EnchantOverrides = []*proto.UIEnchant{
 	// The head/leg resistance kits grant their stats through an equip spell the game
 	// files lack, so they have to be filled in by hand.
-	{EffectId: 2681, ItemId: 22635, SpellId: 28162, Name: "Savage Guard", Stats: stats.Stats{stats.NatureResistance: 10}.ToProtoArray()},
-	{EffectId: 2682, ItemId: 22636, SpellId: 28164, Name: "Ice Guard", Stats: stats.Stats{stats.FrostResistance: 10}.ToProtoArray()},
-	{EffectId: 2683, ItemId: 22638, SpellId: 28166, Name: "Shadow Guard", Stats: stats.Stats{stats.ShadowResistance: 10}.ToProtoArray()},
+	{EffectId: 2681, ItemId: 22635, SpellId: 28162, Name: "Savage Guard", UnitStats: &proto.UnitStats{Stats: stats.Stats{stats.NatureResistance: 10}.ToProtoArray()}},
+	{EffectId: 2682, ItemId: 22636, SpellId: 28164, Name: "Ice Guard", UnitStats: &proto.UnitStats{Stats: stats.Stats{stats.FrostResistance: 10}.ToProtoArray()}},
+	{EffectId: 2683, ItemId: 22638, SpellId: 28166, Name: "Shadow Guard", UnitStats: &proto.UnitStats{Stats: stats.Stats{stats.ShadowResistance: 10}.ToProtoArray()}},
 }

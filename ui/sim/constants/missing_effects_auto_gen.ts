@@ -950,18 +950,6 @@ export const MISSING_ITEM_EFFECTS = new Map<number, string[]>([
 		]
 	],
 	[
-		18469, // Royal Seal of Eldre'Thalas
-		[
-			"Increases Spirit by 16 in Cavernous or Underground areas.", // 1318480 - https://www.wowhead.com/forever/spell=1318480
-		]
-	],
-	[
-		18470, // Royal Seal of Eldre'Thalas
-		[
-			"Increases Spirit by 16 in Forest and Grassland areas.", // 1318478 - https://www.wowhead.com/forever/spell=1318478
-		]
-	],
-	[
 		18537, // Counterattack Lodestone
 		[
 			"Energize the lodestone for 10s, heightening its magnetic pull and drawing in the weapon of the next melee attacker that strikes you, Disarming them for 8s.", // 1302356 - https://www.wowhead.com/forever/spell=1302356
@@ -1521,12 +1509,6 @@ export const MISSING_ITEM_EFFECTS = new Map<number, string[]>([
 		]
 	],
 	[
-		22345, // Totem of Tides
-		[
-			"Reduces the Mana cost of Riptide by 5%.", // 27797 - https://www.wowhead.com/forever/spell=27797
-		]
-	],
-	[
 		22396, // Totem of Life
 		[
 			"Increases healing done by Lesser Healing Wave by up to 80.", // 27855 - https://www.wowhead.com/forever/spell=27855
@@ -1644,12 +1626,6 @@ export const MISSING_ITEM_EFFECTS = new Map<number, string[]>([
 		228162, // Deceit
 		[
 			"Deceive enemies with a look-alike, causing nearby creatures to attack it for 15s.", // 1305416 - https://www.wowhead.com/forever/spell=1305416
-		]
-	],
-	[
-		249443, // Totem of Ancestral Protection
-		[
-			"Reduces the cooldown of Grounding Totem by 1 sec.", // 1249011 - https://www.wowhead.com/forever/spell=1249011
 		]
 	],
 	[
@@ -2166,6 +2142,12 @@ export const MISSING_ITEM_EFFECTS = new Map<number, string[]>([
 		]
 	],
 	[
+		276786, // Quel'Shalla, the Perfect Darkness
+		[
+			"Increases Attack Power by 60 for 10s. This effect is doubled against Demons.", // 1309318 - https://www.wowhead.com/forever/spell=1309318
+		]
+	],
+	[
 		277559, // Shen'dralar Relic
 		[
 			"Dispel 1 beneficial magic effect from the target enemy and 1 additional magic effect every 4.0 sec for 8s.", // 1302359 - https://www.wowhead.com/forever/spell=1302359
@@ -2239,12 +2221,6 @@ export const MISSING_ITEM_EFFECTS = new Map<number, string[]>([
 		]
 	],
 	[
-		278551, // Matron's Call
-		[
-			"Healing spells have a chance to call forth an Onyxia Whelpling to protect you in battle for 15s.", // 1305732 - https://www.wowhead.com/forever/spell=1305732
-		]
-	],
-	[
 		278665, // Riftbite
 		[
 			"Deal 70 Arcane damage to the target. Deals 3 times as much damage if the target is casting.", // 1309191 - https://www.wowhead.com/forever/spell=1309191
@@ -2269,33 +2245,21 @@ export const MISSING_ITEM_EFFECTS = new Map<number, string[]>([
 		]
 	],
 	[
-		278957, // Buriza-Do Kyanon
-		[
-			"Deal 54 Frost damage and slow movement speed by 40% for 5s. Strikes up to 2 additional nearby enemies, may strike the original target multiple times.", // 1309005 - https://www.wowhead.com/forever/spell=1309005
-		]
-	],
-	[
-		278969, // Idol of Primal Attraction
-		[
-			"Shred damage extends the duration of your Rake on the target by 1 sec. Against Demons, this duration is extended by an additional 2 sec.", // 1309062 - https://www.wowhead.com/forever/spell=1309062
-		]
-	],
-	[
 		278975, // Inverted Stopwatch
 		[
 			"Increases movement speed while walking backwards by 200% for 12s.", // 1309283 - https://www.wowhead.com/forever/spell=1309283
 		]
 	],
 	[
-		279891, // Guidance of Ursoc
+		278990, // Left Tusk of Umbrinoth
 		[
-			"Movement speed increased by 2% in Forest and Grassland areas.", // 1308520 - https://www.wowhead.com/forever/spell=1308520
+			"Harmful spell casts against Demons have a chance to deal 392 Shadowflame damage.", // 1309321 - https://www.wowhead.com/forever/spell=1309321
 		]
 	],
 	[
-		279895, // Ironforge Greathammer
+		279891, // Guidance of Ursoc
 		[
-			"Blasts a target for 42 Fire damage.", // 1322295 - https://www.wowhead.com/forever/spell=1322295
+			"Movement speed increased by 2% in Forest and Grassland areas.", // 1308520 - https://www.wowhead.com/forever/spell=1308520
 		]
 	],
 	[
@@ -2308,6 +2272,12 @@ export const MISSING_ITEM_EFFECTS = new Map<number, string[]>([
 		280209, // Gloves of Stolen Divinity
 		[
 			"Increases the chance your Pick Pocket and Distract abilities are successful by 3%.", // 1307943 - https://www.wowhead.com/forever/spell=1307943
+		]
+	],
+	[
+		280573, // Right Tusk of Umbrinoth
+		[
+			"Melee and ranged attacks against Demons have a chance to deal 392 Shadowflame damage.", // 1309323 - https://www.wowhead.com/forever/spell=1309323
 		]
 	],
 	[

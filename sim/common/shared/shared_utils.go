@@ -402,6 +402,15 @@ type SpellDataProc struct {
 // Hand-written code fills it from init, so the item's effect stays generated.
 var DamageProcExtras = map[int32]func(character *core.Character, config *core.SpellConfig){}
 
+// The enemies a chain strikes, in order, by spell id, given the first target and the strikes the spell states:
+// Buriza-Do Spike returns to an enemy it struck before. Only a chain whose spell names no creature types reads it.
+// Hand-written code fills it from init.
+var ChainOrders = map[int32]func(sim *core.Simulation, first *core.Unit, strikes int) []*core.Unit{}
+
+// The outcome a proc's damage rolls in place of its DefenseType's hit table, by spell id: Buriza-Do Spike rolls the
+// spell miss less ranged hit, and the ranged crit. Hand-written code fills it from init.
+var ProcDamageOutcomes = map[int32]OutcomeType{}
+
 // What an item changes on the listener its generated proc builds, by item id, given the wearer, before the
 // handler is set: Felstriker's buff goes up in the instant of the hit that procs it. Hand-written code fills
 // it from init, so the item's effect stays generated.
@@ -746,7 +755,7 @@ func spellDataProcDamageSpell(character *core.Character, damage *spelldata.Spell
 
 	defenseType := damageDefenseType(config.DefenseType, config.SpellSchool, false)
 	config.DefenseType = defenseType
-	outcome := damageOutcome(defenseType, damage.CannotCrit(), OutcomeDefault)
+	outcome := damageOutcome(defenseType, damage.CannotCrit(), ProcDamageOutcomes[damage.ID])
 	application := damageOutcome(defenseType, true, OutcomeDefault)
 	alwaysHits := damage.AlwaysHits()
 	effect := damage.ProcDamageEffect()
@@ -1014,11 +1023,15 @@ func calcMultiTargetDamageOnAll(sim *core.Simulation, spell *core.Spell, target 
 
 	if !effect.HitsAnArea() {
 		keep := 1.0
-		return spell.CalcCleaveDamageWithVariance(sim, target, int32(effect.ChainTargets), outcome, func(sim *core.Simulation, spell *core.Spell) float64 {
+		chained := func(sim *core.Simulation, spell *core.Spell) float64 {
 			damage := roll(sim, spell) * keep
 			keep *= float64(effect.ChainAmp)
 			return damage
-		})
+		}
+		if order, ok := ChainOrders[row.ID]; ok {
+			return spell.CalcDamageOnEach(sim, order(sim, target, int(effect.ChainTargets)), outcome, chained)
+		}
+		return spell.CalcCleaveDamageWithVariance(sim, target, int32(effect.ChainTargets), outcome, chained)
 	}
 
 	capped := row.MaxTargets > 0
@@ -1270,16 +1283,9 @@ func spellDataProcHealSpell(character *core.Character, heal *spelldata.Spell, as
 
 // A heal over time on the wearer. A second proc while it runs starts it over.
 func spellDataProcHotSpell(character *core.Character, heal *spelldata.Spell, effect *spelldata.Effect, config core.SpellConfig) core.SpellConfig {
-	canCrit := heal.PeriodicCanCrit() && !heal.CannotCrit()
 	config.Hot = spelldata.DotConfig(heal, effect, spelldata.Label(heal.Name+" HoT"))
 	config.Hot.SelfOnly = true
-	config.Hot.OnTick = func(sim *core.Simulation, target *core.Unit, dot *core.Dot) {
-		outcome := dot.OutcomeTick
-		if canCrit {
-			outcome = dot.Spell.OutcomeTickHealingCrit
-		}
-		dot.Spell.CalcAndDealPeriodicHealing(sim, target, effect.Roll(sim), outcome)
-	}
+	config.Hot.OnTick = spelldata.PeriodicHealingTick(heal, effect)
 
 	config.ApplyEffects = func(sim *core.Simulation, _ *core.Unit, spell *core.Spell) {
 		spell.SelfHot().Apply(sim)
@@ -1374,26 +1380,36 @@ func spellDataOnUseDamageSpell(character *core.Character, damage *spelldata.Spel
 }
 
 // An on-use item whose spell keeps an A_PERIODIC_TRIGGER_SPELL aura on the wearer, which casts the spell
-// it triggers every period. The label carries the item, since two items may apply the same spell.
+// it triggers every period.
 func NewSpellDataPeriodicDamageOnUse(itemID int32) {
 	registerSpellDataOnUse(itemID, core.CooldownTypeDPS, func(character *core.Character, row *spelldata.Spell) core.SpellConfig {
-		periodic := row.FirstAura(dbcenums.A_PERIODIC_TRIGGER_SPELL)
-		damageConfig := spellDataProcDamageSpell(character, spelldata.MustFind(periodic.TriggerID), true)
-		damageConfig.VersusBonus = RegisterVersus(character, core.ActionID{ItemID: itemID}, proto.VersusEffectKind_VersusEffectKindDamage, row)
-		damage := character.RegisterSpell(damageConfig)
+		return periodicDamageSpell(character, itemID, row)
+	})
+}
 
-		config := spelldata.SpellConfig(&character.Unit, row, castBy(false))
-		config.ProcMask = core.ProcMaskEmpty
-		config.Dot = spelldata.DotConfig(row, periodic, spelldata.Label(fmt.Sprintf("%s %d", row.Name, itemID)))
-		config.Dot.SelfOnly = true
-		config.Dot.OnTick = func(sim *core.Simulation, _ *core.Unit, _ *core.Dot) {
+// The aura the spell keeps on its user, casting the damage spell its A_PERIODIC_TRIGGER_SPELL triggers
+// every period. A second cast restarts the ticks (EV-0308). The label carries the item, since two items may apply
+// the same spell.
+func periodicDamageSpell(character *core.Character, itemID int32, row *spelldata.Spell) core.SpellConfig {
+	periodic := row.FirstAura(dbcenums.A_PERIODIC_TRIGGER_SPELL)
+	damageConfig := spellDataProcDamageSpell(character, spelldata.MustFind(periodic.TriggerID), true)
+	damageConfig.VersusBonus = RegisterVersus(character, core.ActionID{ItemID: itemID}, proto.VersusEffectKind_VersusEffectKindDamage, row)
+	damage := character.RegisterSpell(damageConfig)
+
+	config := spelldata.SpellConfig(&character.Unit, row, castBy(false))
+	config.ProcMask = core.ProcMaskEmpty
+	config.Dot = spelldata.DotConfig(row, periodic, spelldata.Label(fmt.Sprintf("%s %d", row.Name, itemID)))
+	config.Dot.SelfOnly = true
+	// A tick finds no enemy once the user stands past the reach the use has.
+	config.Dot.OnTick = func(sim *core.Simulation, _ *core.Unit, dot *core.Dot) {
+		if dot.Spell.InRange() {
 			damage.Cast(sim, character.CurrentTarget)
 		}
-		config.ApplyEffects = func(sim *core.Simulation, _ *core.Unit, spell *core.Spell) {
-			spell.SelfHot().Apply(sim)
-		}
-		return config
-	})
+	}
+	config.ApplyEffects = func(sim *core.Simulation, _ *core.Unit, spell *core.Spell) {
+		spell.SelfHot().Apply(sim)
+	}
+	return config
 }
 
 // An on-use item whose spell heals the wearer, at once or over time, and with the heal restores the
@@ -1899,6 +1915,7 @@ const (
 	OutcomeRangedCanCrit
 	OutcomeRangedNoCrit
 	OutcomeAlwaysHit
+	OutcomeSpellHitRangedCrit
 )
 
 type ProcDamageEffect struct {
@@ -1939,6 +1956,8 @@ func GetOutcome(spell *core.Spell, outcome OutcomeType) core.OutcomeApplier {
 		return spell.OutcomeRangedHit
 	case OutcomeAlwaysHit:
 		return spell.OutcomeAlwaysHit
+	case OutcomeSpellHitRangedCrit:
+		return spell.OutcomeMagicHitAndRangedCrit
 	default:
 		return spell.OutcomeMagicHitAndCrit
 	}

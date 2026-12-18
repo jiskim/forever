@@ -92,13 +92,16 @@ func main() {
 		database.WriteQuestieQuests(fmt.Sprintf("%s/questie_quests.json", inputsDir), questieQuests)
 		return
 	} else if *genAsset == "tooltips" {
-		// The spell tooltips alone, which -gen=db writes too: the parser reads the spells, their effects and the
-		// enchants from the game files database the overrides have run on.
+		// The tooltips alone, which -gen=db writes too: the parser reads the spells, their effects and the enchants
+		// from the game files database the overrides have run on, and the item sell prices need the price tables.
 		helper, err := database.NewDBHelper()
 		if err != nil {
 			log.Fatalf("failed to initialize database: %v", err)
 		}
 		defer helper.Close()
+		if err := database.RequireItemPriceTables(helper); err != nil {
+			log.Fatalf("%v", err)
+		}
 		if err := database.RunOverrides(helper, "tools/database/overrides"); err != nil {
 			log.Fatalf("failed to run overrides: %v", err)
 		}
@@ -133,6 +136,9 @@ func main() {
 	// behind the committed inputs in hotfixes would drop the items and talents only a hotfix adds.
 	if err := database.RequireCommittedHotfixes(helper, only); err != nil {
 		log.Fatalf("hotfixes: %v", err)
+	}
+	if err := database.RequireItemPriceTables(helper); err != nil {
+		log.Fatalf("%v", err)
 	}
 
 	if err := database.RunOverrides(helper, "tools/database/overrides"); err != nil {
@@ -421,6 +427,7 @@ func main() {
 	if err := database.LoadZoneParents(db, helper); err != nil {
 		log.Fatal(err)
 	}
+	database.InheritZoneAreas(db)
 	database.ExpandZoneStats(db)
 	applyRepSources(db, factionNames)
 	db.WriteBinaryAndJson(fmt.Sprintf("%s/db.bin", dbDir), fmt.Sprintf("%s/db.json", dbDir))

@@ -1223,22 +1223,6 @@ func RegisterAllProcs() {
 	//       This can be ignored if the effect has already been implemented.
 	//       With next db run the item will be removed if implemented.
 	//
-	// Increases Spirit by 16 in Cavernous or Underground areas.
-	// https://www.wowhead.com/forever/spell=1318480
-	// shared.NewProcStatBonusEffectWithVariants(shared.ProcStatBonusEffect{
-	//	Callback:           core.CallbackEmpty,
-	//	ProcMask:           core.ProcMaskUnknown,
-	//	Outcome:            core.OutcomeEmpty,
-	//	RequireDamageDealt: false
-	// }, []shared.ItemVariant{
-	//	{ItemID: 18469, ItemName: "Royal Seal of Eldre'Thalas"},
-	//	{ItemID: 18470, ItemName: "Royal Seal of Eldre'Thalas"},
-	// })
-
-	// TODO: Manual implementation required
-	//       This can be ignored if the effect has already been implemented.
-	//       With next db run the item will be removed if implemented.
-	//
 	// Blasts a target for 90 Fire damage.
 	// https://www.wowhead.com/forever/spell=13442
 	// unsupported: states no rate
@@ -1770,21 +1754,6 @@ func RegisterAllProcs() {
 	//       This can be ignored if the effect has already been implemented.
 	//       With next db run the item will be removed if implemented.
 	//
-	// Reduces the Mana cost of Riptide by 5%.
-	// https://www.wowhead.com/forever/spell=27797
-	// shared.NewProcStatBonusEffectWithVariants(shared.ProcStatBonusEffect{
-	//	Callback:           core.CallbackEmpty,
-	//	ProcMask:           core.ProcMaskUnknown,
-	//	Outcome:            core.OutcomeEmpty,
-	//	RequireDamageDealt: false
-	// }, []shared.ItemVariant{
-	//	{ItemID: 22345, ItemName: "Totem of Tides"},
-	// })
-
-	// TODO: Manual implementation required
-	//       This can be ignored if the effect has already been implemented.
-	//       With next db run the item will be removed if implemented.
-	//
 	// Increases healing done by Lesser Healing Wave by up to 80.
 	// https://www.wowhead.com/forever/spell=27855
 	// shared.NewProcStatBonusEffectWithVariants(shared.ProcStatBonusEffect{
@@ -2050,21 +2019,6 @@ func RegisterAllProcs() {
 	//	RequireDamageDealt: false
 	// }, []shared.ItemVariant{
 	//	{ItemID: 219326, ItemName: "Seed of Renewal"},
-	// })
-
-	// TODO: Manual implementation required
-	//       This can be ignored if the effect has already been implemented.
-	//       With next db run the item will be removed if implemented.
-	//
-	// Reduces the cooldown of Grounding Totem by 1 sec.
-	// https://www.wowhead.com/forever/spell=1249011
-	// shared.NewProcStatBonusEffectWithVariants(shared.ProcStatBonusEffect{
-	//	Callback:           core.CallbackEmpty,
-	//	ProcMask:           core.ProcMaskUnknown,
-	//	Outcome:            core.OutcomeEmpty,
-	//	RequireDamageDealt: false
-	// }, []shared.ItemVariant{
-	//	{ItemID: 249443, ItemName: "Totem of Ancestral Protection"},
 	// })
 
 	// TODO: Manual implementation required
@@ -2831,6 +2785,19 @@ func RegisterAllProcs() {
 	//       This can be ignored if the effect has already been implemented.
 	//       With next db run the item will be removed if implemented.
 	//
+	// Increases Attack Power by 60 for 10s. This effect is doubled against Demons.
+	// https://www.wowhead.com/forever/spell=1309318
+	// unsupported: states no rate
+	// trigger 1309318 (0%, core.CallbackEmpty, core.ProcMaskUnknown)
+	// shared.NewSpellDataProc(shared.SpellDataProc{TriggerSpellID: 1309318, IsWeaponProc: true},
+	//	[]shared.ItemVariant{
+	//	{ItemID: 276786, ItemName: "Quel'Shalla, the Perfect Darkness"},
+	// })
+
+	// TODO: Manual implementation required
+	//       This can be ignored if the effect has already been implemented.
+	//       With next db run the item will be removed if implemented.
+	//
 	// https://www.wowhead.com/forever/spell=1317283
 	// shared.NewProcStatBonusEffectWithVariants(shared.ProcStatBonusEffect{
 	//	Callback:           core.CallbackEmpty,
@@ -3010,30 +2977,13 @@ func RegisterAllProcs() {
 	//       This can be ignored if the effect has already been implemented.
 	//       With next db run the item will be removed if implemented.
 	//
-	// Deal 54 Frost damage and slow movement speed by 40% for 5s. Strikes up to 2 additional nearby enemies,
-	// may strike the original target multiple times.
-	// https://www.wowhead.com/forever/spell=1309005
+	// Harmful spell casts against Demons have a chance to deal 392 Shadowflame damage.
+	// https://www.wowhead.com/forever/spell=1309321
 	// unsupported: states no rate
-	// trigger 1309005 (0%, core.CallbackEmpty, core.ProcMaskUnknown)
-	// shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1309005, BuffSpellID: 1309005, IsWeaponProc: true},
+	// trigger 1309320 (no stated rate, core.CallbackOnCastComplete, core.ProcMaskSpellDamage) -> buff 1309321
+	// shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1309320, BuffSpellID: 1309321},
 	//	[]shared.ItemVariant{
-	//	{ItemID: 278957, ItemName: "Buriza-Do Kyanon"},
-	// })
-
-	// TODO: Manual implementation required
-	//       This can be ignored if the effect has already been implemented.
-	//       With next db run the item will be removed if implemented.
-	//
-	// Shred damage extends the duration of your Rake on the target by 1 sec. Against Demons, this duration is
-	// extended by an additional 2 sec.
-	// https://www.wowhead.com/forever/spell=1309062
-	// shared.NewProcStatBonusEffectWithVariants(shared.ProcStatBonusEffect{
-	//	Callback:           core.CallbackEmpty,
-	//	ProcMask:           core.ProcMaskUnknown,
-	//	Outcome:            core.OutcomeEmpty,
-	//	RequireDamageDealt: false
-	// }, []shared.ItemVariant{
-	//	{ItemID: 278969, ItemName: "Idol of Primal Attraction"},
+	//	{ItemID: 278990, ItemName: "Left Tusk of Umbrinoth"},
 	// })
 
 	// TODO: Manual implementation required
@@ -3064,6 +3014,19 @@ func RegisterAllProcs() {
 	//	RequireDamageDealt: false
 	// }, []shared.ItemVariant{
 	//	{ItemID: 280209, ItemName: "Gloves of Stolen Divinity"},
+	// })
+
+	// TODO: Manual implementation required
+	//       This can be ignored if the effect has already been implemented.
+	//       With next db run the item will be removed if implemented.
+	//
+	// Melee and ranged attacks against Demons have a chance to deal 392 Shadowflame damage.
+	// https://www.wowhead.com/forever/spell=1309323
+	// unsupported: states no rate
+	// trigger 1309322 (no stated rate, core.CallbackOnSpellHitDealt, core.ProcMaskMeleeMHAuto | core.ProcMaskMeleeOHAuto | core.ProcMaskMeleeMHSpecial | core.ProcMaskMeleeOHSpecial | core.ProcMaskRangedAuto | core.ProcMaskRangedSpecial) -> buff 1309323
+	// shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1309322, BuffSpellID: 1309323},
+	//	[]shared.ItemVariant{
+	//	{ItemID: 280573, ItemName: "Right Tusk of Umbrinoth"},
 	// })
 
 	// TODO: Manual implementation required
@@ -4166,7 +4129,7 @@ func RegisterAllProcs() {
 
 	// Sends a shadowy bolt at the enemy, causing 140 Shadow damage.
 	// https://www.wowhead.com/forever/spell=1305398
-	// trigger 1305398 (2 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	// trigger 1305398 (1.95 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
 	shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1305398, BuffSpellID: 1305398, IsWeaponProc: true},
 		[]shared.ItemVariant{
 			{ItemID: 17068, ItemName: "Deathbringer"},
@@ -4272,7 +4235,7 @@ func RegisterAllProcs() {
 
 	// Slows enemy's movement by 60% and causes them to bleed for 105 damage over 5s.
 	// https://www.wowhead.com/forever/spell=22639
-	// trigger 22639 (2.1 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	// trigger 22639 (2.05 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
 	shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 22639, BuffSpellID: 22639, IsWeaponProc: true},
 		[]shared.ItemVariant{
 			{ItemID: 18202, ItemName: "Eskhandar's Left Claw"},
@@ -4567,7 +4530,7 @@ func RegisterAllProcs() {
 
 	// Blasts a target for 84 Frost damage. In Snowy areas, also deals an additional 84 Fire damage.
 	// https://www.wowhead.com/forever/spell=1306933
-	// trigger 1306933 (2.05 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	// trigger 1306933 (2 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
 	shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1306933, BuffSpellID: 1306933, IsWeaponProc: true},
 		[]shared.ItemVariant{
 			{ItemID: 278224, ItemName: "Yjn'raathma, Sword of the Still Wind"},
@@ -4575,7 +4538,7 @@ func RegisterAllProcs() {
 
 	// Deal 61 Nature damage to the target. Deals 3 times as much damage to Dragonkin and Winged enemies.
 	// https://www.wowhead.com/forever/spell=1307696
-	// trigger 1307696 (3.1 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	// trigger 1307696 (2.9 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
 	shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1307696, BuffSpellID: 1307696, IsWeaponProc: true},
 		[]shared.ItemVariant{
 			{ItemID: 278461, ItemName: "Secare'alas, Edge of Shattering Skies"},
@@ -4592,10 +4555,19 @@ func RegisterAllProcs() {
 
 	// Increases damage and healing done by magical spells and effects by up to 50 for 10s.
 	// https://www.wowhead.com/forever/spell=1308843
-	// trigger 1308843 (2 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	// trigger 1308843 (2.1 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
 	shared.NewSpellDataProc(shared.SpellDataProc{TriggerSpellID: 1308843, IsWeaponProc: true},
 		[]shared.ItemVariant{
 			{ItemID: 278661, ItemName: "Hexcalibur"},
+		})
+
+	// Deal 54 Frost damage and slow movement speed by 40% for 5s. Strikes up to 2 additional nearby enemies,
+	// may strike the original target multiple times.
+	// https://www.wowhead.com/forever/spell=1309005
+	// trigger 1309005 (3 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1309005, BuffSpellID: 1309005, IsWeaponProc: true},
+		[]shared.ItemVariant{
+			{ItemID: 278957, ItemName: "Buriza-Do Kyanon"},
 		})
 
 	// Bash the target in the face, causing 14 Physical damage every 2.0 sec for 20 sec.
@@ -4614,6 +4586,14 @@ func RegisterAllProcs() {
 			{ItemID: 279852, ItemName: "Rock on Stick"},
 		})
 
+	// Blasts a target for 42 Fire damage.
+	// https://www.wowhead.com/forever/spell=1322295
+	// trigger 1322295 (2.95 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1322295, BuffSpellID: 1322295, IsWeaponProc: true},
+		[]shared.ItemVariant{
+			{ItemID: 279895, ItemName: "Ironforge Greathammer"},
+		})
+
 	// Deal 168 Holy damage to the target. Deals 3 times as much damage to Undead and Demons.
 	// https://www.wowhead.com/forever/spell=1307940
 	// trigger 1307940 (1.5 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
@@ -4625,7 +4605,7 @@ func RegisterAllProcs() {
 	// Split the target in two, inflicting 70 Shadow damage over 5s. Deals 3 times as much damage if applied
 	// while in front of the target.
 	// https://www.wowhead.com/forever/spell=1308463
-	// trigger 1308463 (2.1 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
+	// trigger 1308463 (2.25 ppm on the item, core.CallbackEmpty, core.ProcMaskUnknown)
 	shared.NewSpellDataDamageProc(shared.SpellDataProc{TriggerSpellID: 1308463, BuffSpellID: 1308463, IsWeaponProc: true},
 		[]shared.ItemVariant{
 			{ItemID: 280207, ItemName: "Amalgamation Splitter"},
@@ -4841,8 +4821,10 @@ func RegisterAllProcs() {
 	// https://www.wowhead.com/forever/spell=1293069
 	// Not simulated: Gharalis' Nightmare: "Resist Charm 10" (1300925) - ignored aura type 117
 	// https://www.wowhead.com/forever/spell=1300925
-	// Not simulated: Matron's Call: "Matron's Call" (1305718) - ignored effect type 28
-	// https://www.wowhead.com/forever/spell=1305718
+	// Not simulated: Waistguard of the Inexorable: "Resist Snare/Root 10" (1309230) - ignored aura type 117
+	// https://www.wowhead.com/forever/spell=1309230
+	// Not simulated: Lover's Guile: "Resist Charm 05" (1294786) - ignored aura type 117
+	// https://www.wowhead.com/forever/spell=1294786
 	// Not simulated: Nightsaber Leggings: "Nightsaber Leggings" (1308020) - ignored aura type 154
 	// https://www.wowhead.com/forever/spell=1308020
 	// Not simulated: Sad-Sack Sandals: "Resist Fear 08" (1301126) - ignored aura type 117

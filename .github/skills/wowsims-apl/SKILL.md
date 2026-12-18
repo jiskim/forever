@@ -75,7 +75,11 @@ A value or action reaches the rotation and the kind picker in five places, all i
   pruned lines included. Every other major cooldown, racials included, fires only through Autocast Other Cooldowns,
   whose Information validation lists them. A rotation without Autocast Other Cooldowns never casts them. One with
   `DisableAutocast` set (Innervate, a non-tank's defensive cooldown) goes only at a cooldown timing and is listed only
-  when it has one.
+  when it has one. A hidden row is never built, so it names nothing (`apl.go`). If a rotation's only Recklessness row
+  is a hidden `cast recklessness if false`, Autocast Other Cooldowns casts Recklessness as soon as it can. To keep a
+  cooldown out of Autocast Other Cooldowns, name it in a visible row. A visible `cast recklessness if false` is pruned
+  and still names it. Even when every reference to a group is hidden, the group's own rows are built and name their
+  spells.
 - **With the combat log on, a `Casting` line of a rotation cast ends with ` APL: <path>`.** The path joins segments with
   a spaced `>`. Every number is a 1-based config position that counts hidden rows. The segments are `prepull N`,
   `priority N`, `group G.N` and `step N`. In `group G.N`, G is the group's index in the rotation's groups and N is the
@@ -118,6 +122,11 @@ preset names:
   (`sim/core/apl_action.go`).
 - **A misspelled preset name in a suite.** `GetAplRotation` logs "no apl json file" and the suite runs no rotation
   (`GetTestBuildFromJSON` stops the run instead).
+- **A prepull cast that fails before the pull.** The cast is dropped. The prepull line that ran last warns "failed to
+  cast" with the reason, such as a GCD still running past the spell queue window. A hardcast that ends at 0 or
+  later, and an action at 0, warn nowhere. Only `ComputeStats` runs the prepull to find it (`fakePrepull` in
+  `sim/core/environment.go`). A suite builds its sim without that pass, so the warning shows in the dump below and
+  never in a suite run.
 
 **Dump the validations** before trusting a preset. Write a throwaway `_test.go` in the class package that does these
 steps:
