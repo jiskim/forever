@@ -54,7 +54,7 @@ import { isNewlyDiscovered } from '../proto/item_first_seen';
 import { canEquipEnchant, canEquipItem, enchantAppliesToItem, itemCarriesStats } from '../proto/items';
 import { simpleSpecRotationFromJson, specTypeFunctions, withSpec } from '../proto/spec_functions';
 import type { ClassOptions, ClassSpecs, SpecClasses, SpecOptions, SpecRotation, SpecTalents, SpecTypeFunctions } from '../proto/spec_types';
-import { epChannelsOf, Stats, UnitStat } from '../proto/stats';
+import { epChannelsOf, pseudoStatArrayOf, statArrayOf, Stats, UnitStat } from '../proto/stats';
 import { emptyUnitReference, getTalentTreePoints, newUnitReference, raceToFaction } from '../proto/utils';
 import { MAX_PARTY_SIZE, Party } from '../raid/party';
 import { Raid } from '../raid/raid';
@@ -62,6 +62,7 @@ import { ConsumableSlot, isEnchantRelevantFor, relevantConsumableIds } from '../
 import { ItemSwapSettings } from '../settings/item_swap_settings';
 import { Sim, type StatWeightsOptions } from '../sim';
 import { batch } from '../state/batch';
+import type { RefStatKind } from '../state/serialization';
 import { deleteKeyed, patchKeyed, PLAYER_FIELDS, PlayerField, PlayerSlice, seedKeyed, zeroVersions } from '../state/sim_store';
 import { playerBrokenTalentNames, playerNormalizedTalentsString, playerTalentStringToProto } from '../talents/factory';
 import { arrayEquals, omitDeep, stringComparator } from '../utils/collections';
@@ -468,11 +469,11 @@ export class Player<SpecType extends Spec> {
 
 	// Stat-weight reference stats, persisted with the settings and sharing one
 	// 'epRefStat' version counter.
-	getRefStat(kind: 'dpsRefStat' | 'healRefStat' | 'tankRefStat'): Stat | undefined {
+	getRefStat(kind: RefStatKind): Stat | undefined {
 		return this.slice()[kind] as Stat | undefined;
 	}
 
-	setRefStat(kind: 'dpsRefStat' | 'healRefStat' | 'tankRefStat', stat: Stat | undefined) {
+	setRefStat(kind: RefStatKind, stat: Stat | undefined) {
 		if (this.slice()[kind] === stat) return;
 		this.write({ [kind]: stat }, ['epRefStat']);
 	}
@@ -1249,7 +1250,7 @@ export class Player<SpecType extends Spec> {
 	computeEnchantEP(enchant: Enchant, weaponSpeed = 0, epPerWeaponDps = 0): number {
 		let ep = this.enchantEPCache.get(enchant.effectId);
 		if (ep === undefined) {
-			ep = this.computeStatsEP(new Stats(enchant.stats, enchant.pseudoStats));
+			ep = this.computeStatsEP(Stats.fromProto(enchant.unitStats));
 			this.enchantEPCache.set(enchant.effectId, ep);
 		}
 		return ep + enchantWeaponDamageEP(enchant, weaponSpeed, epPerWeaponDps);
@@ -1269,8 +1270,8 @@ export class Player<SpecType extends Spec> {
 		const key = `${randomSuffix.id}:${randPropPoints}`;
 		let ep = this.randomSuffixEPCache.get(key);
 		if (ep === undefined) {
-			const stats = randomSuffix.stats.map(allocation => Math.round((allocation * randPropPoints) / 10000));
-			ep = this.computeStatsEP(new Stats(stats, randomSuffix.pseudoStats));
+			const stats = statArrayOf(randomSuffix.unitStats).map(allocation => Math.round((allocation * randPropPoints) / 10000));
+			ep = this.computeStatsEP(new Stats(stats, pseudoStatArrayOf(randomSuffix.unitStats)));
 			this.randomSuffixEPCache.set(key, ep);
 		}
 		return ep;
@@ -1590,6 +1591,11 @@ export class Player<SpecType extends Spec> {
 					proto.rotation.type = APLRotationType.TypeAuto;
 				}
 				this.setAplRotation(proto.rotation || APLRotation.create());
+				// A payload such as a SIML setup can hold the threshold outside the rotation. The timings stay the rotation's,
+				// and a zero there, as in `cooldowns: {}`, leaves the rotation's threshold.
+				if (proto.cooldowns?.hpPercentForDefensives) {
+					this.setSimpleCooldowns({ ...this.getSimpleCooldowns(), hpPercentForDefensives: proto.cooldowns.hpPercentForDefensives });
+				}
 			}
 			if (loadCategory(SimSettingCategories.Consumes)) {
 				this.setConsumes(proto.consumables || ConsumesSpec.create());
